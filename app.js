@@ -1351,10 +1351,18 @@
 
     dom.btnSaveCustom.addEventListener('click', saveCurrentAsCustomSong);
 
+    dom.builderTitle.addEventListener('input', () => {
+      const val = dom.builderTitle.value.trim();
+      if (val) {
+        state.songTitle = val;
+        updateSongHeader();
+      }
+    });
+
     dom.btnClearNotes.addEventListener('click', () => {
       state.notes = [];
       state.activeSongKey = '';
-      if (dom.builderTitle.value.trim()) state.songTitle = dom.builderTitle.value.trim();
+      state.songTitle = dom.builderTitle.value.trim() || 'New Book Song';
       updateSongHeader();
       renderLibraryGrids();
       renderDetectedNotesEditor();

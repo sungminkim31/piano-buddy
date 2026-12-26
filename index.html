@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PianoBuddy — Interactive Piano Practice Studio for Kids</title>
+  <meta name="description" content="A joyful piano practice app for kids: snap a photo of sheet music, watch guided piano plays, record your real piano playing, and get instant star grades." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Nunito:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="index.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header & 3-Step Workflow Navigation -->
+    <header class="app-header">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 36 36" width="32" height="32" fill="none">
+            <rect x="2" y="4" width="32" height="28" rx="6" fill="#2D2620"/>
+            <rect x="5" y="7" width="7.5" height="22" rx="2" fill="#FFFDF8"/>
+            <rect x="14.25" y="7" width="7.5" height="22" rx="2" fill="#FFFDF8"/>
+            <rect x="23.5" y="7" width="7.5" height="22" rx="2" fill="#FFFDF8"/>
+            <rect x="10.5" y="7" width="5" height="13" rx="1.5" fill="#E86F3C"/>
+            <rect x="20" y="7" width="5" height="13" rx="1.5" fill="#2A9D8F"/>
+          </svg>
+        </div>
+        <div>
+          <h1 class="brand-title">PianoBuddy</h1>
+          <p class="brand-subtitle">Snap notes, watch the keys, play &amp; earn stars</p>
+        </div>
+      </div>
+
+      <nav class="step-nav" aria-label="Practice Steps">
+        <button id="tab-scan" class="step-btn active" data-step="scan" type="button">
+          <span class="step-num">1</span>
+          <span class="step-label">Scan Notes</span>
+        </button>
+        <span class="step-arrow" aria-hidden="true">›</span>
+        <button id="tab-learn" class="step-btn" data-step="learn" type="button">
+          <span class="step-num">2</span>
+          <span class="step-label">Watch &amp; Learn</span>
+        </button>
+        <span class="step-arrow" aria-hidden="true">›</span>
+        <button id="tab-play" class="step-btn" data-step="play" type="button">
+          <span class="step-num">3</span>
+          <span class="step-label">Play &amp; Grade</span>
+        </button>
+      </nav>
+
+      <div class="header-song-pill" id="active-song-indicator">
+        <span class="song-dot"></span>
+        <span id="current-song-name">Twinkle Twinkle</span>
+        <span class="song-count" id="current-note-count">14 notes</span>
+      </div>
+    </header>
+
+    <main class="main-stage">
+      <!-- ==================== STEP 1: SCAN NOTES ==================== -->
+      <section id="panel-scan" class="stage-panel active" aria-labelledby="scan-heading">
+        <div class="panel-intro">
+          <h2 id="scan-heading">Take a picture of your music sheet</h2>
+          <p>Snap a photo with your camera, upload a sheet music image, or try one of our starter songs below.</p>
+        </div>
+
+        <div class="scan-layout">
+          <!-- Left: Capture & Sample Sources -->
+          <div class="studio-card capture-card">
+            <div class="capture-actions">
+              <button id="btn-open-camera" class="btn btn-primary" type="button">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+                Use Camera
+              </button>
+              <label for="file-sheet-upload" class="btn btn-secondary upload-label">
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                Upload Photo
+                <input id="file-sheet-upload" type="file" accept="image/*" capture="environment" hidden />
+              </label>
+            </div>
+
+            <!-- Live Camera Viewfinder (hidden until opened) -->
+            <div id="camera-container" class="camera-box hidden">
+              <video id="camera-video" autoplay playsinline muted></video>
+              <div class="camera-guide-overlay">
+                <div class="guide-frame">Align the 5 staff lines inside this box</div>
+              </div>
+              <div class="camera-controls">
+                <button id="btn-snap-photo" class="btn btn-primary" type="button">Snap Picture</button>
+                <button id="btn-close-camera" class="btn btn-ghost" type="button">Cancel</button>
+              </div>
+            </div>
+
+            <!-- Scanned Sheet Preview with OMR Detection Overlay -->
+            <div id="scan-preview-wrap" class="scan-preview-wrap">
+              <canvas id="scan-canvas" width="760" height="260"></canvas>
+              <div id="scan-status-bar" class="scan-status-bar">
+                <span id="scan-status-text">Ready! Choose a sample sheet below or upload your own photo.</span>
+              </div>
+            </div>
+
+            <!-- Sample Songs (Rendered as real scannable sheet images!) -->
+            <div class="sample-songs-section">
+              <span class="section-eyebrow">Or scan a starter sheet music card:</span>
+              <div class="sample-songs-grid">
+                <button id="sample-twinkle" class="sample-chip active" data-song="twinkle" type="button">
+                  <strong>Twinkle Twinkle</strong>
+                  <span>Easy · 14 notes</span>
+                </button>
+                <button id="sample-mary" class="sample-chip" data-song="mary" type="button">
+                  <strong>Mary Had a Little Lamb</strong>
+                  <span>Easy · 13 notes</span>
+                </button>
+                <button id="sample-ode" class="sample-chip" data-song="ode" type="button">
+                  <strong>Ode to Joy</strong>
+                  <span>Medium · 15 notes</span>
+                </button>
+                <button id="sample-scale" class="sample-chip" data-song="scale" type="button">
+                  <strong>C Major Warmup</strong>
+                  <span>Beginner · 8 notes</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Right: Detected Notes Editor -->
+          <div class="studio-card notes-editor-card">
+            <div class="card-head-row">
+              <div>
+                <h3>Detected Notes</h3>
+                <p class="card-sub">Tap a note to hear it or fix any note after scanning.</p>
+              </div>
+              <button id="btn-add-note" class="btn btn-sm btn-secondary" type="button">+ Add Note</button>
+            </div>
+
+            <div id="detected-notes-list" class="detected-notes-list" aria-live="polite">
+              <!-- Populated dynamically -->
+            </div>
+
+            <div class="editor-footer">
+              <button id="btn-go-learn" class="btn btn-primary btn-lg" type="button">
+                Watch Piano Play These Notes
+                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== STEP 2: WATCH & LEARN ==================== -->
+      <section id="panel-learn" class="stage-panel" aria-labelledby="learn-heading">
+        <div class="practice-toolbar studio-card">
+          <div class="toolbar-group">
+            <button id="btn-play-demo" class="btn btn-primary" type="button">
+              <svg id="icon-play" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+              <span id="label-play-demo">Play Song</span>
+            </button>
+            <button id="btn-restart-demo" class="btn btn-secondary" type="button">Restart</button>
+            <button id="btn-wait-mode" class="btn btn-toggle" type="button" aria-pressed="false" title="Pauses at each note until you play it">
+              Step-by-Step Mode: <strong id="wait-mode-state">Off</strong>
+            </button>
+          </div>
+
+          <div class="toolbar-group tempo-group">
+            <label for="tempo-slider" class="tempo-label">
+              Speed: <strong id="tempo-value">84 BPM</strong> <span id="tempo-badge" class="speed-word">(Steady)</span>
+            </label>
+            <input id="tempo-slider" type="range" min="48" max="132" step="4" value="84" />
+          </div>
+
+          <div class="toolbar-group">
+            <label class="switch-label">
+              <input id="toggle-note-names" type="checkbox" checked />
+              <span>Note Names</span>
+            </label>
+            <label class="switch-label">
+              <input id="toggle-metronome" type="checkbox" />
+              <span>Beat Click</span>
+            </label>
+            <button id="btn-go-play" class="btn btn-success" type="button">
+              Ready to Record →
+            </button>
+          </div>
+        </div>
+
+        <!-- Musical Staff Card -->
+        <div class="studio-card staff-card">
+          <div class="staff-header">
+            <h2 id="learn-heading" class="staff-title">Sheet Music</h2>
+            <div id="learn-hint-banner" class="hint-banner">Press <strong>Play Song</strong> to watch the keys light up, or click any piano key to try it!</div>
+          </div>
+          <div class="staff-scroll">
+            <svg id="learn-staff-svg" class="staff-svg" viewBox="0 0 880 150" role="img" aria-label="Musical staff showing song notes"></svg>
+          </div>
+        </div>
+
+        <!-- Falling Notes + Interactive Piano -->
+        <div class="studio-card piano-stage-card">
+          <div class="waterfall-wrap">
+            <canvas id="waterfall-canvas" width="900" height="210"></canvas>
+          </div>
+          <div id="piano-keyboard-learn" class="piano-keyboard" role="group" aria-label="Interactive two-octave piano keyboard"></div>
+          <p class="keyboard-tip">Tip: You can also play with your computer keyboard (keys <code>A S D F G H J K</code> for C4–C5, and <code>W E T Y U</code> for black keys).</p>
+        </div>
+      </section>
+
+      <!-- ==================== STEP 3: PLAY & GRADE ==================== -->
+      <section id="panel-play" class="stage-panel" aria-labelledby="play-heading">
+        <div class="record-bar studio-card">
+          <div class="record-bar-left">
+            <h2 id="play-heading">Play on your piano &amp; get graded!</h2>
+            <p id="record-instructions">Press <strong>Start Recording</strong>, wait for the 4-beat count-in, then play along on your real piano (microphone) or the on-screen keys.</p>
+          </div>
+
+          <div class="record-bar-controls">
+            <div class="live-pitch-meter" id="live-pitch-meter" aria-live="polite">
+              <span class="mic-dot" id="mic-dot"></span>
+              <span class="meter-label">Heard:</span>
+              <strong id="heard-note-readout">—</strong>
+            </div>
+
+            <button id="btn-start-record" class="btn btn-record btn-lg" type="button">
+              <span class="rec-circle"></span>
+              <span id="label-record-btn">Start Recording</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Count-in & Live Status Banner -->
+        <div id="countin-overlay" class="countin-banner hidden" aria-live="assertive">
+          <span id="countin-text">Get Ready...</span>
+        </div>
+
+        <!-- Live Staff & Results Area -->
+        <div class="studio-card staff-card">
+          <div class="staff-header">
+            <h3 id="play-staff-title">Follow the Notes</h3>
+            <div class="legend-row">
+              <span class="legend-item"><i class="dot dot-active"></i> Current</span>
+              <span class="legend-item"><i class="dot dot-perfect"></i> Spot On</span>
+              <span class="legend-item"><i class="dot dot-close"></i> Slightly Off Beat</span>
+              <span class="legend-item"><i class="dot dot-miss"></i> Missed / Try Again</span>
+            </div>
+          </div>
+          <div class="staff-scroll">
+            <svg id="play-staff-svg" class="staff-svg" viewBox="0 0 880 150" role="img" aria-label="Grading musical staff"></svg>
+          </div>
+        </div>
+
+        <!-- Grade Report Card (Revealed after recording finishes) -->
+        <div id="grade-report" class="studio-card grade-report hidden" aria-live="polite">
+          <div class="grade-top">
+            <div class="grade-stars-block">
+              <div id="grade-stars" class="stars-row" aria-label="Star rating"></div>
+              <h3 id="grade-headline">Awesome Playing!</h3>
+              <p id="grade-encouragement">You played most of the notes right on beat!</p>
+            </div>
+            <div class="grade-metrics">
+              <div class="metric-box">
+                <span class="metric-label">Overall Score</span>
+                <strong id="metric-overall" class="metric-value">0%</strong>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Right Notes</span>
+                <strong id="metric-pitch" class="metric-value">0%</strong>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Rhythm / Timing</span>
+                <strong id="metric-timing" class="metric-value">0%</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="grade-actions">
+            <button id="btn-playback-recording" class="btn btn-secondary hidden" type="button">
+              ▶ Play My Recording
+            </button>
+            <button id="btn-try-again" class="btn btn-primary" type="button">
+              Try Again
+            </button>
+            <button id="btn-back-to-learn" class="btn btn-ghost" type="button">
+              Practice Slowly in Watch &amp; Learn
+            </button>
+          </div>
+
+          <div id="note-breakdown" class="note-breakdown"></div>
+        </div>
+
+        <!-- Piano Keyboard for Playing/Visual Feedback during Recording -->
+        <div class="studio-card piano-stage-card compact-stage">
+          <div id="piano-keyboard-play" class="piano-keyboard" role="group" aria-label="Piano keyboard feedback"></div>
+          <p class="keyboard-tip">Playing on a real piano? Keep your device near the piano so the microphone hears each note clearly. No piano nearby? Tap the keys above to test grading!</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="audio.js"></script>
+  <script src="omr.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

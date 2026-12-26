@@ -1290,6 +1290,22 @@ html, body {
   pointer-events: none;
 }
 
+.mic-level-track {
+  width: 46px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--border-soft);
+  overflow: hidden;
+  margin-left: 4px;
+}
+
+.mic-level-fill {
+  width: 0%;
+  height: 100%;
+  background: var(--accent-teal);
+  transition: width 0.06s linear;
+}
+
 /* Responsive */
 @media (max-width: 860px) {
   .scan-layout {

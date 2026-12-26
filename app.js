@@ -1092,8 +1092,18 @@
     dom.labelRecordBtn.textContent = 'Stop & Grade Now';
 
     const recInst = document.getElementById('record-instructions');
+    const levelFill = document.getElementById('mic-level-fill');
     const micRes = await audio.startMicRecording((pitchInfo) => {
       if (!pitchInfo) {
+        dom.heardNoteReadout.textContent = '—';
+        if (levelFill) levelFill.style.width = '0%';
+        return;
+      }
+      if (levelFill) {
+        const pct = Math.min(100, Math.round((pitchInfo.rms || 0) * 900));
+        levelFill.style.width = `${pct}%`;
+      }
+      if (!pitchInfo.name) {
         dom.heardNoteReadout.textContent = '—';
         return;
       }

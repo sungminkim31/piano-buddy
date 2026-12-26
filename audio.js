@@ -177,7 +177,9 @@
     }
 
     /**
-     * Start microphone listening + audio recording with YIN pitch detection
+     * Start microphone listening + audio recording with YIN pitch detection.
+     * Uses a dedicated AudioContext + silent sink connection (required on iPadOS Chrome/Safari WebKit
+     * so AnalyserNode pulls live mic frames) and a universal PCM WAV fallback recorder.
      */
     async startMicRecording(onPitch) {
       try {
@@ -188,16 +190,21 @@
         // ignore if unsupported
       }
 
-      const ctx = await this.unlock();
+      await this.unlock();
       this.onPitchCallback = onPitch;
       this.recordedChunks = [];
+      this.pcmChunks = [];
+      this.pcmSampleRate = 44100;
       if (this.recordedAudioUrl) {
         URL.revokeObjectURL(this.recordedAudioUrl);
         this.recordedAudioUrl = null;
       }
 
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        return { ok: false, reason: 'Microphone is not supported in this browser. Tap the on-screen piano keys to practice and get graded!' };
+        return {
+          ok: false,
+          reason: 'Microphone API is unavailable in this browser. On iPad, make sure you are on HTTPS and check iPad Settings → Chrome → Microphone.',
+        };
       }
 
       try {
@@ -208,31 +215,64 @@
             autoGainControl: false,
           },
         });
-      } catch (_) {
+      } catch (err1) {
         try {
           this.micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        } catch (err) {
-          return { ok: false, reason: 'Microphone permission was not granted. You can still tap the on-screen piano keys to get graded!' };
+        } catch (err2) {
+          const code = (err2 && err2.name) || (err1 && err1.name) || 'Blocked';
+          return {
+            ok: false,
+            reason: `Microphone blocked (${code}). On iPad Chrome, enable iPad Settings → Chrome → Microphone, or tap the piano keys below to test grading!`,
+          };
         }
       }
 
-      if (ctx.state === 'suspended') {
+      // Use a dedicated AudioContext for the mic stream so sample rates match hardware on iPadOS
+      const AudioCtx = global.AudioContext || global.webkitAudioContext;
+      this.micCtx = new AudioCtx();
+      if (this.micCtx.state === 'suspended') {
         try {
-          await ctx.resume();
+          await this.micCtx.resume();
         } catch (_) {
           // ignore
         }
       }
+      this.pcmSampleRate = this.micCtx.sampleRate || 44100;
 
-      this.micSource = ctx.createMediaStreamSource(this.micStream);
-      this.analyser = ctx.createAnalyser();
+      this.micSource = this.micCtx.createMediaStreamSource(this.micStream);
+      this.analyser = this.micCtx.createAnalyser();
       this.analyser.fftSize = 4096;
       this.analyser.smoothingTimeConstant = 0.0;
-      this.micSource.connect(this.analyser);
 
+      // Silent sink node: CRITICAL on iPadOS WebKit (Chrome & Safari) so the audio graph actually pulls mic frames
+      this.micZeroGain = this.micCtx.createGain();
+      this.micZeroGain.gain.value = 0;
+
+      this.micSource.connect(this.analyser);
+      this.analyser.connect(this.micZeroGain);
+      this.micZeroGain.connect(this.micCtx.destination);
+
+      // Universal PCM WAV capture (works reliably on iPad Chrome WKWebView even if MediaRecorder fails)
+      if (typeof this.micCtx.createScriptProcessor === 'function') {
+        try {
+          this.micProcessor = this.micCtx.createScriptProcessor(4096, 1, 1);
+          this.micProcessor.onaudioprocess = (ev) => {
+            if (!this.isListening) return;
+            const input = ev.inputBuffer.getChannelData(0);
+            this.pcmChunks.push(new Float32Array(input));
+          };
+          this.micSource.connect(this.micProcessor);
+          this.micProcessor.connect(this.micZeroGain);
+        } catch (_) {
+          this.micProcessor = null;
+        }
+      }
+
+      // Also try native MediaRecorder as secondary recorder
+      this.mediaRecorder = null;
       if (typeof MediaRecorder !== 'undefined') {
         try {
-          const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+          const mimeCandidates = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'];
           const supportedMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m));
           this.mediaRecorder = supportedMime
             ? new MediaRecorder(this.micStream, { mimeType: supportedMime })
@@ -255,9 +295,9 @@
 
       const buffer = new Float32Array(this.analyser.fftSize);
       const loop = () => {
-        if (!this.isListening) return;
+        if (!this.isListening || !this.analyser) return;
         this.analyser.getFloatTimeDomainData(buffer);
-        const result = detectPitchYIN(buffer, ctx.sampleRate);
+        const result = detectPitchYIN(buffer, this.pcmSampleRate);
         const rms = result ? result.rms : 0;
 
         if (result && result.freq >= 110 && result.freq <= 1600) {
@@ -273,7 +313,6 @@
             this.stableCount = 1;
           }
 
-          // Detect either a new pitch (stable for 2 frames) OR a fresh hammer strike (RMS jump) on a repeated note
           const isPitchChangeOnset =
             this.stableCount === 2 &&
             (midi !== this.lastDetectedMidi || nowMs - this.lastOnsetTime > 260);
@@ -281,7 +320,7 @@
             this.stableCount > 2 &&
             midi === this.lastDetectedMidi &&
             nowMs - this.lastOnsetTime > 210 &&
-            rms > Math.max(0.02, this.prevRms * 1.48);
+            rms > Math.max(0.018, this.prevRms * 1.45);
 
           const isNewOnset = isPitchChangeOnset || isRepeatedStrike;
 
@@ -303,11 +342,11 @@
         } else {
           this.candidateMidi = null;
           this.stableCount = 0;
-          if (rms < 0.006) {
+          if (rms < 0.005) {
             this.lastDetectedMidi = null;
           }
           if (this.onPitchCallback) {
-            this.onPitchCallback(null);
+            this.onPitchCallback({ midi: null, name: null, rms, isOnset: false });
           }
         }
 
@@ -328,33 +367,98 @@
 
       return new Promise((resolve) => {
         const finalize = () => {
+          // Prefer universal PCM WAV blob if we captured PCM samples (plays everywhere including iPad Chrome)
+          if (this.pcmChunks && this.pcmChunks.length > 0) {
+            const wavBlob = encodeWavBlob(this.pcmChunks, this.pcmSampleRate);
+            this.recordedAudioUrl = URL.createObjectURL(wavBlob);
+          } else if (this.recordedChunks.length > 0) {
+            const blob = new Blob(this.recordedChunks, { type: (this.mediaRecorder && this.mediaRecorder.mimeType) || 'audio/mp4' });
+            this.recordedAudioUrl = URL.createObjectURL(blob);
+          }
+
+          if (this.micProcessor) {
+            try { this.micProcessor.disconnect(); } catch (_) {}
+            this.micProcessor = null;
+          }
           if (this.micSource) {
             try { this.micSource.disconnect(); } catch (_) {}
             this.micSource = null;
+          }
+          if (this.micZeroGain) {
+            try { this.micZeroGain.disconnect(); } catch (_) {}
+            this.micZeroGain = null;
           }
           if (this.micStream) {
             this.micStream.getTracks().forEach((t) => t.stop());
             this.micStream = null;
           }
+          if (this.micCtx) {
+            try { this.micCtx.close(); } catch (_) {}
+            this.micCtx = null;
+          }
           this.analyser = null;
+          this.mediaRecorder = null;
+
+          try {
+            if (navigator.audioSession) {
+              navigator.audioSession.type = 'playback';
+            }
+          } catch (_) {}
+
           resolve(this.recordedAudioUrl);
         };
 
         if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
-          this.mediaRecorder.onstop = () => {
-            if (this.recordedChunks.length > 0) {
-              const blob = new Blob(this.recordedChunks, { type: this.mediaRecorder.mimeType || 'audio/webm' });
-              this.recordedAudioUrl = URL.createObjectURL(blob);
-            }
-            this.mediaRecorder = null;
+          this.mediaRecorder.onstop = () => finalize();
+          try {
+            this.mediaRecorder.stop();
+          } catch (_) {
             finalize();
-          };
-          this.mediaRecorder.stop();
+          }
         } else {
           finalize();
         }
       });
     }
+  }
+
+  /**
+   * Encode Float32 PCM chunks into a standard 16-bit mono WAV Blob
+   */
+  function encodeWavBlob(chunks, sampleRate) {
+    let totalLen = 0;
+    for (let i = 0; i < chunks.length; i++) totalLen += chunks[i].length;
+    const buffer = new ArrayBuffer(44 + totalLen * 2);
+    const view = new DataView(buffer);
+
+    const writeStr = (offset, str) => {
+      for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
+    };
+
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + totalLen * 2, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, 1, true); // mono
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, totalLen * 2, true);
+
+    let offset = 44;
+    for (let c = 0; c < chunks.length; c++) {
+      const ch = chunks[c];
+      for (let i = 0; i < ch.length; i++) {
+        const s = Math.max(-1, Math.min(1, ch[i]));
+        view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+        offset += 2;
+      }
+    }
+    return new Blob([buffer], { type: 'audio/wav' });
   }
 
   /**

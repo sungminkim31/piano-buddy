@@ -1083,7 +1083,7 @@
 
   async function startRecordingSession() {
     if (state.notes.length === 0) return;
-    audio.ensureContext();
+    await audio.unlock();
 
     state.lastGrades = null;
     state.playedEvents = [];
@@ -1091,6 +1091,7 @@
     dom.btnStartRecord.classList.add('recording');
     dom.labelRecordBtn.textContent = 'Stop & Grade Now';
 
+    const recInst = document.getElementById('record-instructions');
     const micRes = await audio.startMicRecording((pitchInfo) => {
       if (!pitchInfo) {
         dom.heardNoteReadout.textContent = '—';
@@ -1107,9 +1108,11 @@
 
     if (micRes.ok) {
       dom.micDot.classList.add('listening');
+      if (recInst) recInst.innerHTML = '<strong>Microphone is listening!</strong> Play on your real piano (or tap the keys below) after the count-in.';
     } else {
       dom.micDot.classList.remove('listening');
       dom.heardNoteReadout.textContent = 'Keys Mode';
+      if (recInst) recInst.textContent = micRes.reason || 'Microphone unavailable — tap the on-screen piano keys to practice and get graded!';
     }
 
     state.isCountingIn = true;

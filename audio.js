@@ -180,7 +180,15 @@
      * Start microphone listening + audio recording with YIN pitch detection
      */
     async startMicRecording(onPitch) {
-      const ctx = this.ensureContext();
+      try {
+        if (navigator.audioSession) {
+          navigator.audioSession.type = 'play-and-record';
+        }
+      } catch (_) {
+        // ignore if unsupported
+      }
+
+      const ctx = await this.unlock();
       this.onPitchCallback = onPitch;
       this.recordedChunks = [];
       if (this.recordedAudioUrl) {
@@ -189,7 +197,7 @@
       }
 
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        return { ok: false, reason: 'Microphone is not supported in this browser. You can still play using the on-screen piano keys!' };
+        return { ok: false, reason: 'Microphone is not supported in this browser. Tap the on-screen piano keys to practice and get graded!' };
       }
 
       try {
@@ -200,23 +208,39 @@
             autoGainControl: false,
           },
         });
-      } catch (err) {
-        return { ok: false, reason: 'Microphone permission was not granted. You can still tap the on-screen piano keys to practice and get graded!' };
+      } catch (_) {
+        try {
+          this.micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } catch (err) {
+          return { ok: false, reason: 'Microphone permission was not granted. You can still tap the on-screen piano keys to get graded!' };
+        }
       }
 
-      const source = ctx.createMediaStreamSource(this.micStream);
+      if (ctx.state === 'suspended') {
+        try {
+          await ctx.resume();
+        } catch (_) {
+          // ignore
+        }
+      }
+
+      this.micSource = ctx.createMediaStreamSource(this.micStream);
       this.analyser = ctx.createAnalyser();
       this.analyser.fftSize = 4096;
       this.analyser.smoothingTimeConstant = 0.0;
-      source.connect(this.analyser);
+      this.micSource.connect(this.analyser);
 
       if (typeof MediaRecorder !== 'undefined') {
         try {
-          this.mediaRecorder = new MediaRecorder(this.micStream);
+          const mimeCandidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+          const supportedMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m));
+          this.mediaRecorder = supportedMime
+            ? new MediaRecorder(this.micStream, { mimeType: supportedMime })
+            : new MediaRecorder(this.micStream);
           this.mediaRecorder.ondataavailable = (e) => {
             if (e.data && e.data.size > 0) this.recordedChunks.push(e.data);
           };
-          this.mediaRecorder.start();
+          this.mediaRecorder.start(250);
         } catch (_) {
           this.mediaRecorder = null;
         }
@@ -227,12 +251,14 @@
       this.lastOnsetTime = 0;
       this.stableCount = 0;
       this.candidateMidi = null;
+      this.prevRms = 0;
 
       const buffer = new Float32Array(this.analyser.fftSize);
       const loop = () => {
         if (!this.isListening) return;
         this.analyser.getFloatTimeDomainData(buffer);
         const result = detectPitchYIN(buffer, ctx.sampleRate);
+        const rms = result ? result.rms : 0;
 
         if (result && result.freq >= 110 && result.freq <= 1600) {
           const midiFloat = freqToMidi(result.freq);
@@ -247,10 +273,17 @@
             this.stableCount = 1;
           }
 
-          // Require 2 consecutive frames (~32ms) of same pitch to avoid transient noise
-          const isNewOnset =
+          // Detect either a new pitch (stable for 2 frames) OR a fresh hammer strike (RMS jump) on a repeated note
+          const isPitchChangeOnset =
             this.stableCount === 2 &&
             (midi !== this.lastDetectedMidi || nowMs - this.lastOnsetTime > 260);
+          const isRepeatedStrike =
+            this.stableCount > 2 &&
+            midi === this.lastDetectedMidi &&
+            nowMs - this.lastOnsetTime > 210 &&
+            rms > Math.max(0.02, this.prevRms * 1.48);
+
+          const isNewOnset = isPitchChangeOnset || isRepeatedStrike;
 
           if (isNewOnset) {
             this.lastDetectedMidi = midi;
@@ -263,14 +296,14 @@
               name: midiToName(midi),
               freq: Math.round(result.freq),
               cents,
-              rms: result.rms,
+              rms,
               isOnset: isNewOnset,
             });
           }
         } else {
           this.candidateMidi = null;
           this.stableCount = 0;
-          if (result && result.rms < 0.008) {
+          if (rms < 0.006) {
             this.lastDetectedMidi = null;
           }
           if (this.onPitchCallback) {
@@ -278,6 +311,7 @@
           }
         }
 
+        this.prevRms = rms;
         this.listenRaf = requestAnimationFrame(loop);
       };
 
@@ -294,6 +328,10 @@
 
       return new Promise((resolve) => {
         const finalize = () => {
+          if (this.micSource) {
+            try { this.micSource.disconnect(); } catch (_) {}
+            this.micSource = null;
+          }
           if (this.micStream) {
             this.micStream.getTracks().forEach((t) => t.stop());
             this.micStream = null;
@@ -330,7 +368,7 @@
       rms += buffer[i] * buffer[i];
     }
     rms = Math.sqrt(rms / N);
-    if (rms < 0.014) {
+    if (rms < 0.008) {
       return { freq: 0, rms };
     }
 

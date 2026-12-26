@@ -1,14 +1,11 @@
 /* ==========================================================================
-   omr.js — Client-Side Sheet Music Photo Scanner (Optical Music Recognition)
-   Detects 5-line treble staves, isolates noteheads via blob analysis,
-   maps vertical positions to pitches, and draws detection overlays.
+   omr.js — Alfred 1A Traditional Songs Library + Sheet Music OMR Scanner
    ========================================================================== */
 
 (function (global) {
   'use strict';
 
   // Diatonic treble clef steps relative to bottom line E4 (step 0 = E4)
-  // Step index: -2=C4, -1=D4, 0=E4, 1=F4, 2=G4, 3=A4, 4=B4, 5=C5, 6=D5, 7=E5, 8=F5, 9=G5, 10=A5
   const STEP_TO_NOTE = {
     '-4': { name: 'A3', midi: 57 },
     '-3': { name: 'B3', midi: 59 },
@@ -29,187 +26,148 @@
     '12': { name: 'C6', midi: 84 },
   };
 
+  // Diatonic step relative to C4 (C4 = 0, D4 = 1, ..., B3 = -1, A3 = -2, G3 = -3, C3 = -7)
+  // Used for both Treble and Bass Grand Staff placement!
+  const LETTER_INDEX = { C: 0, D: 1, E: 2, F: 3, G: 4, A: 5, B: 6 };
+  function noteNameToDiatonicFromC4(name) {
+    const m = /^([A-Ga-g])([#b]?)(-?\d)$/.exec(name.trim());
+    if (!m) return { stepFromC4: 0, accidental: '' };
+    const letter = LETTER_INDEX[m[1].toUpperCase()];
+    const oct = parseInt(m[3], 10);
+    return {
+      stepFromC4: (oct - 4) * 7 + letter,
+      accidental: m[2] || '',
+    };
+  }
+
   const MIDI_TO_STEP = {};
   Object.keys(STEP_TO_NOTE).forEach((k) => {
     MIDI_TO_STEP[STEP_TO_NOTE[k].midi] = parseInt(k, 10);
   });
 
-  // Starter songs (also rendered as crisp scannable sheet images so kids can test scanning immediately)
+  // Helper to build note objects concisely from strings like "C4(1) G3(2)"
+  function parseNoteString(str) {
+    const tokens = str.trim().split(/[\s,|]+/).filter(Boolean);
+    const notes = [];
+    const NOTE_BASE = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+
+    for (const tok of tokens) {
+      const m = /^([A-Ga-g])([#b]?)(-?\d)(?:\(([0-9.]+)\))?$/.exec(tok);
+      if (!m) continue;
+      const letter = m[1].toUpperCase();
+      const acc = m[2] || '';
+      const oct = parseInt(m[3], 10);
+      const beats = m[4] ? Math.max(0.5, Math.min(4, parseFloat(m[4]))) : 1;
+      const midi = (oct + 1) * 12 + NOTE_BASE[letter] + (acc === '#' ? 1 : acc === 'b' ? -1 : 0);
+      // Normalize flat to sharp name for consistent keyboard matching
+      const normName = window.PianoAudio ? window.PianoAudio.midiToName(midi) : (letter + acc + oct);
+      notes.push({ name: normName, midi, beats });
+    }
+    return notes;
+  }
+
+  // Alfred's Basic Piano Library Level 1A — Public-Domain / Traditional Songs + Bonus Starters
   const SAMPLE_SONGS = {
+    merrily: {
+      title: 'Merrily We Roll Along',
+      category: 'alfred',
+      position: 'Black Keys (3-Key Group)',
+      notes: parseNoteString(
+        'A#4(1) G#4(1) F#4(1) G#4(1) A#4(1) A#4(1) A#4(2) G#4(1) G#4(1) G#4(2) A#4(1) A#4(1) A#4(2)'
+      ),
+    },
+    jolly_st_nick: {
+      title: 'Jolly Old Saint Nicholas',
+      category: 'alfred',
+      position: 'C Position · RH',
+      notes: parseNoteString(
+        'E4(1) E4(1) E4(1) E4(1) D4(1) D4(1) D4(2) C4(1) C4(1) C4(1) C4(1) E4(4) ' +
+        'F4(1) F4(1) F4(1) F4(1) E4(1) E4(1) E4(2) D4(1) C4(1) D4(1) E4(1) D4(4)'
+      ),
+    },
+    old_macdonald: {
+      title: 'Old MacDonald Had a Farm',
+      category: 'alfred',
+      position: 'Middle C · Both Hands',
+      notes: parseNoteString(
+        'C4(1) C4(1) C4(1) G3(1) A3(1) A3(1) G3(2) E4(1) E4(1) D4(1) D4(1) C4(4)'
+      ),
+    },
+    mexican_hat: {
+      title: 'Mexican Hat Dance',
+      category: 'alfred',
+      position: 'C Position · RH',
+      notes: parseNoteString(
+        'G4(1) E4(1) G4(1) E4(1) G4(1) E4(1) C4(2) D4(1) E4(1) F4(1) D4(1) E4(1) C4(3)'
+      ),
+    },
+    love_somebody: {
+      title: 'Love Somebody',
+      category: 'alfred',
+      position: 'C Position · RH',
+      notes: parseNoteString(
+        'C4(1) E4(1) G4(1) G4(1) A4(1) G4(1) F4(1) E4(1) D4(1) F4(1) E4(1) C4(1) D4(2) G4(2)'
+      ),
+    },
+    the_donkey: {
+      title: 'The Donkey',
+      category: 'alfred',
+      position: 'C Position · RH',
+      notes: parseNoteString(
+        'C4(1) D4(1) E4(1) F4(1) G4(2) E4(2) F4(1) G4(1) A4(1) F4(1) G4(4)'
+      ),
+    },
+    jingle_bells: {
+      title: 'Jingle Bells!',
+      category: 'alfred',
+      position: 'C Position · RH',
+      notes: parseNoteString(
+        'E4(1) E4(1) E4(2) E4(1) E4(1) E4(2) E4(1) G4(1) C4(1) D4(1) E4(4) ' +
+        'F4(1) F4(1) F4(1) F4(1) F4(1) E4(1) E4(1) E4(1) E4(1) D4(1) D4(1) E4(1) D4(2) G4(2)'
+      ),
+    },
     twinkle: {
       title: 'Twinkle Twinkle Little Star',
-      notes: [
-        { name: 'C4', midi: 60, beats: 1 },
-        { name: 'C4', midi: 60, beats: 1 },
-        { name: 'G4', midi: 67, beats: 1 },
-        { name: 'G4', midi: 67, beats: 1 },
-        { name: 'A4', midi: 69, beats: 1 },
-        { name: 'A4', midi: 69, beats: 1 },
-        { name: 'G4', midi: 67, beats: 2 },
-        { name: 'F4', midi: 65, beats: 1 },
-        { name: 'F4', midi: 65, beats: 1 },
-        { name: 'E4', midi: 64, beats: 1 },
-        { name: 'E4', midi: 64, beats: 1 },
-        { name: 'D4', midi: 62, beats: 1 },
-        { name: 'D4', midi: 62, beats: 1 },
-        { name: 'C4', midi: 60, beats: 2 },
-      ],
-    },
-    mary: {
-      title: 'Mary Had a Little Lamb',
-      notes: [
-        { name: 'E4', midi: 64, beats: 1 },
-        { name: 'D4', midi: 62, beats: 1 },
-        { name: 'C4', midi: 60, beats: 1 },
-        { name: 'D4', midi: 62, beats: 1 },
-        { name: 'E4', midi: 64, beats: 1 },
-        { name: 'E4', midi: 64, beats: 1 },
-        { name: 'E4', midi: 64, beats: 2 },
-        { name: 'D4', midi: 62, beats: 1 },
-        { name: 'D4', midi: 62, beats: 1 },
-        { name: 'D4', midi: 62, beats: 2 },
-        { name: 'E4', midi: 64, beats: 1 },
-        { name: 'G4', midi: 67, beats: 1 },
-        { name: 'G4', midi: 67, beats: 2 },
-      ],
-    },
-    ode: {
-      title: 'Ode to Joy',
-      notes: [
-        { name: 'E4', midi: 64, beats: 1 },
-        { name: 'E4', midi: 64, beats: 1 },
-        { name: 'F4', midi: 65, beats: 1 },
-        { name: 'G4', midi: 67, beats: 1 },
-        { name: 'G4', midi: 67, beats: 1 },
-        { name: 'F4', midi: 65, beats: 1 },
-        { name: 'E4', midi: 64, beats: 1 },
-        { name: 'D4', midi: 62, beats: 1 },
-        { name: 'C4', midi: 60, beats: 1 },
-        { name: 'C4', midi: 60, beats: 1 },
-        { name: 'D4', midi: 62, beats: 1 },
-        { name: 'E4', midi: 64, beats: 1 },
-        { name: 'E4', midi: 64, beats: 1.5 },
-        { name: 'D4', midi: 62, beats: 0.5 },
-        { name: 'D4', midi: 62, beats: 2 },
-      ],
+      category: 'bonus',
+      position: 'C Position · Easy',
+      notes: parseNoteString(
+        'C4(1) C4(1) G4(1) G4(1) A4(1) A4(1) G4(2) F4(1) F4(1) E4(1) E4(1) D4(1) D4(1) C4(2)'
+      ),
     },
     scale: {
-      title: 'C Major Warmup',
-      notes: [
-        { name: 'C4', midi: 60, beats: 1 },
-        { name: 'D4', midi: 62, beats: 1 },
-        { name: 'E4', midi: 64, beats: 1 },
-        { name: 'F4', midi: 65, beats: 1 },
-        { name: 'G4', midi: 67, beats: 1 },
-        { name: 'A4', midi: 69, beats: 1 },
-        { name: 'B4', midi: 71, beats: 1 },
-        { name: 'C5', midi: 72, beats: 2 },
-      ],
+      title: 'C Major Warmup (LH + RH)',
+      category: 'bonus',
+      position: 'C3 to C5 · Warmup',
+      notes: parseNoteString(
+        'C3(1) D3(1) E3(1) F3(1) G3(2) C4(1) D4(1) E4(1) F4(1) G4(2)'
+      ),
     },
   };
 
   /**
-   * Draw a clean sheet music image of a sample song onto a canvas
-   * (so the real OMR scanner runs on actual pixels!)
+   * Draw an uploaded Image or Video frame scaled nicely onto the scan canvas
    */
-  function renderSampleSheetToCanvas(canvas, songKey) {
-    const song = SAMPLE_SONGS[songKey] || SAMPLE_SONGS.twinkle;
+  function drawSourceToScanCanvas(canvas, source) {
+    const ctx = canvas.getContext('2d');
     const w = canvas.width;
     const h = canvas.height;
-    const ctx = canvas.getContext('2d');
-
-    // Warm paper background
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle page title
-    ctx.fillStyle = '#333333';
-    ctx.font = 'bold 16px Georgia, serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(song.title, w / 2, 30);
+    const srcW = source.videoWidth || source.naturalWidth || source.width;
+    const srcH = source.videoHeight || source.naturalHeight || source.height;
+    if (!srcW || !srcH) return;
 
-    const staffTop = 86;
-    const lineSpacing = 18; // 5 lines: 86, 104, 122, 140, 158 (bottom = E4)
-    const bottomLineY = staffTop + 4 * lineSpacing;
-
-    // Draw 5 staff lines
-    ctx.strokeStyle = '#1b1b1b';
-    ctx.lineWidth = 2;
-    for (let i = 0; i < 5; i++) {
-      const y = staffTop + i * lineSpacing;
-      ctx.beginPath();
-      ctx.moveTo(40, y);
-      ctx.lineTo(w - 40, y);
-      ctx.stroke();
-    }
-
-    // Draw simple treble clef marker on the left
-    ctx.fillStyle = '#1b1b1b';
-    ctx.font = '72px Georgia, serif';
-    ctx.textAlign = 'left';
-    ctx.fillText('𝄞', 46, bottomLineY - 2);
-
-    // Draw notes evenly spaced
-    const startX = 118;
-    const endX = w - 64;
-    const stepX = (endX - startX) / Math.max(song.notes.length - 1, 1);
-
-    song.notes.forEach((n, idx) => {
-      const step = MIDI_TO_STEP[n.midi] !== undefined ? MIDI_TO_STEP[n.midi] : 0;
-      const x = startX + idx * stepX;
-      const y = bottomLineY - step * (lineSpacing / 2);
-
-      // Ledger line for C4
-      if (step <= -2) {
-        ctx.strokeStyle = '#1b1b1b';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(x - 14, bottomLineY + lineSpacing);
-        ctx.lineTo(x + 14, bottomLineY + lineSpacing);
-        ctx.stroke();
-      }
-
-      // Notehead
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.rotate(-0.24);
-      ctx.beginPath();
-      ctx.ellipse(0, 0, 8.8, 6.4, 0, 0, Math.PI * 2);
-      if (n.beats >= 2) {
-        ctx.fillStyle = '#ffffff';
-        ctx.fill();
-        ctx.lineWidth = 2.6;
-        ctx.strokeStyle = '#111111';
-        ctx.stroke();
-      } else {
-        ctx.fillStyle = '#111111';
-        ctx.fill();
-      }
-      ctx.restore();
-
-      // Stem
-      ctx.strokeStyle = '#111111';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      if (step < 4) {
-        ctx.moveTo(x + 7.5, y);
-        ctx.lineTo(x + 7.5, y - 42);
-      } else {
-        ctx.moveTo(x - 7.5, y);
-        ctx.lineTo(x - 7.5, y + 42);
-      }
-      ctx.stroke();
-    });
-
-    return song;
+    const scale = Math.min(w / srcW, h / srcH);
+    const drawW = srcW * scale;
+    const drawH = srcH * scale;
+    const dx = (w - drawW) / 2;
+    const dy = (h - drawH) / 2;
+    ctx.drawImage(source, dx, dy, drawW, drawH);
   }
 
   /**
-   * Real Client-Side OMR Scanner:
-   * 1. Grayscale & adaptive dark-pixel thresholding
-   * 2. Horizontal projection to find the 5 periodic staff lines
-   * 3. Staff line suppression + connected-component blob search for noteheads
-   * 4. Map blob centroids to musical pitches & detect filled vs hollow (quarter vs half)
+   * Client-Side OMR Scanner for optional sheet photo uploads
    */
   function scanSheetCanvas(canvas) {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -218,7 +176,6 @@
     const imgData = ctx.getImageData(0, 0, w, h);
     const data = imgData.data;
 
-    // Step 1: Grayscale & Otsu-like dynamic threshold
     const gray = new Uint8Array(w * h);
     let sumLum = 0;
     for (let i = 0, p = 0; i < data.length; i += 4, p++) {
@@ -243,7 +200,6 @@
       rowProj[y] = rowDark;
     }
 
-    // Step 2: Detect 5 equally spaced staff lines via comb-filter scoring
     let bestScore = -1;
     let bestTop = Math.floor(h * 0.3);
     let bestSpacing = 18;
@@ -257,10 +213,8 @@
         let score = 0;
         for (let line = 0; line < 5; line++) {
           const ly = top + line * s;
-          // Local 3-row peak around each staff line
           score += Math.max(rowProj[ly - 1] || 0, rowProj[ly] || 0, rowProj[ly + 1] || 0);
         }
-        // Penalize mid-space rows so solid dark blocks don't win
         let spacePenalty = 0;
         for (let line = 0; line < 4; line++) {
           const sy = top + Math.round((line + 0.5) * s);
@@ -277,16 +231,7 @@
 
     const staffLines = [0, 1, 2, 3, 4].map((i) => bestTop + i * bestSpacing);
     const bottomLineY = staffLines[4];
-    const staffConfidence = bestScore / (5 * w);
 
-    // Step 3: Remove thin horizontal staff lines & vertical stems using morphological opening-like filter
-    // A pixel belongs to a notehead if there is a dense dark neighborhood around it (~0.55 * spacing)
-    const rY = Math.max(2, Math.round(bestSpacing * 0.28));
-    const rX = Math.max(3, Math.round(bestSpacing * 0.36));
-    const searchTop = Math.max(rY, bestTop - Math.round(bestSpacing * 2.5));
-    const searchBottom = Math.min(h - rY - 1, bottomLineY + Math.round(bestSpacing * 2.5));
-
-    // Build integral image of binary mask for O(1) density queries
     const integ = new Int32Array((w + 1) * (h + 1));
     for (let y = 1; y <= h; y++) {
       let rowSum = 0;
@@ -309,81 +254,48 @@
       );
     }
 
-    // Score candidate notehead centers (handles both filled and hollow noteheads)
+    const rY = Math.max(2, Math.round(bestSpacing * 0.28));
+    const rX = Math.max(3, Math.round(bestSpacing * 0.36));
+    const searchTop = Math.max(rY, bestTop - Math.round(bestSpacing * 2.5));
+    const searchBottom = Math.min(h - rY - 1, bottomLineY + Math.round(bestSpacing * 2.5));
+    const boxArea = (rX * 2 + 1) * (rY * 2 + 1);
+    const leftMargin = Math.round(w * 0.12);
     const candidates = [];
-    const boxW = rX * 2 + 1;
-    const boxH = rY * 2 + 1;
-    const boxArea = boxW * boxH;
-    const leftMargin = Math.round(w * 0.12); // skip treble clef area
 
     for (let y = searchTop; y <= searchBottom; y += 2) {
       for (let x = leftMargin; x < w - rX - 8; x += 2) {
-        const darkCount = boxSum(x - rX, y - rY, x + rX, y + rY);
-        const fillRatio = darkCount / boxArea;
-
-        // Filled notehead: high solid density (> 0.56)
-        // Hollow half note: ring density (outer box has ~0.34-0.55, inner center is bright)
-        let isNote = false;
-        let isHollow = false;
-
+        const fillRatio = boxSum(x - rX, y - rY, x + rX, y + rY) / boxArea;
         if (fillRatio >= 0.56) {
-          isNote = true;
-        } else if (fillRatio >= 0.30 && fillRatio < 0.56) {
-          const innerDark = boxSum(x - Math.max(1, Math.floor(rX * 0.45)), y - Math.max(1, Math.floor(rY * 0.45)), x + Math.max(1, Math.floor(rX * 0.45)), y + Math.max(1, Math.floor(rY * 0.45)));
-          const innerArea = (Math.max(1, Math.floor(rX * 0.45)) * 2 + 1) * (Math.max(1, Math.floor(rY * 0.45)) * 2 + 1);
-          const innerRatio = innerDark / innerArea;
-          // Hollow ring: bright center + dark border
+          candidates.push({ x, y, score: fillRatio, isHollow: false });
+        } else if (fillRatio >= 0.30) {
+          const irx = Math.max(1, Math.floor(rX * 0.45));
+          const iry = Math.max(1, Math.floor(rY * 0.45));
+          const innerRatio = boxSum(x - irx, y - iry, x + irx, y + iry) / ((irx * 2 + 1) * (iry * 2 + 1));
           if (innerRatio < 0.28) {
-            isNote = true;
-            isHollow = true;
+            candidates.push({ x, y, score: 0.55 - Math.abs(fillRatio - 0.42), isHollow: true });
           }
-        }
-
-        if (isNote) {
-          candidates.push({ x, y, score: isHollow ? 0.55 - Math.abs(fillRatio - 0.42) : fillRatio, isHollow });
         }
       }
     }
 
-    // Non-maximum suppression to cluster candidate pixels into distinct noteheads
     candidates.sort((a, b) => b.score - a.score);
     const minDistX = Math.max(14, bestSpacing * 1.15);
     const minDistY = Math.max(8, bestSpacing * 0.65);
     const kept = [];
 
-    for (let i = 0; i < candidates.length; i++) {
-      const c = candidates[i];
-      let overlaps = false;
-      for (let j = 0; j < kept.length; j++) {
-        if (Math.abs(c.x - kept[j].x) < minDistX && Math.abs(c.y - kept[j].y) < minDistY * 2.4) {
-          overlaps = true;
-          break;
-        }
-      }
-      if (!overlaps) {
+    for (const c of candidates) {
+      if (!kept.some((k) => Math.abs(c.x - k.x) < minDistX && Math.abs(c.y - k.y) < minDistY * 2.4)) {
         kept.push(c);
       }
     }
-
-    // Sort left-to-right
     kept.sort((a, b) => a.x - b.x);
 
-    // Map vertical center to treble clef step
     const detectedNotes = kept.slice(0, 32).map((k) => {
-      const rawStep = (bottomLineY - k.y) / (bestSpacing / 2);
-      const step = Math.max(-2, Math.min(12, Math.round(rawStep)));
+      const step = Math.max(-2, Math.min(12, Math.round((bottomLineY - k.y) / (bestSpacing / 2))));
       const mapped = STEP_TO_NOTE[String(step)] || STEP_TO_NOTE['0'];
-      return {
-        name: mapped.name,
-        midi: mapped.midi,
-        beats: k.isHollow ? 2 : 1,
-        x: k.x,
-        y: k.y,
-        isHollow: k.isHollow,
-      };
+      return { name: mapped.name, midi: mapped.midi, beats: k.isHollow ? 2 : 1, x: k.x, y: k.y };
     });
 
-    // Draw clean visual detection overlay directly onto canvas
     ctx.save();
     ctx.strokeStyle = 'rgba(61, 90, 128, 0.42)';
     ctx.lineWidth = 1.5;
@@ -393,15 +305,12 @@
       ctx.lineTo(w - 20, ly);
       ctx.stroke();
     });
-
     detectedNotes.forEach((n) => {
       ctx.strokeStyle = n.beats >= 2 ? '#2a9d8f' : '#e86f3c';
       ctx.lineWidth = 2.2;
       ctx.beginPath();
       ctx.arc(n.x, n.y, Math.max(10, bestSpacing * 0.62), 0, Math.PI * 2);
       ctx.stroke();
-
-      // Label badge above note
       ctx.fillStyle = n.beats >= 2 ? '#2a9d8f' : '#e86f3c';
       ctx.font = 'bold 12px Nunito, sans-serif';
       ctx.textAlign = 'center';
@@ -409,41 +318,15 @@
     });
     ctx.restore();
 
-    return {
-      staffLines,
-      lineSpacing: bestSpacing,
-      confidence: staffConfidence,
-      notes: detectedNotes,
-    };
-  }
-
-  /**
-   * Draw an uploaded Image or Video frame scaled nicely onto the scan canvas
-   */
-  function drawSourceToScanCanvas(canvas, source) {
-    const ctx = canvas.getContext('2d');
-    const w = canvas.width;
-    const h = canvas.height;
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, w, h);
-
-    const srcW = source.videoWidth || source.naturalWidth || source.width;
-    const srcH = source.videoHeight || source.naturalHeight || source.height;
-    if (!srcW || !srcH) return;
-
-    const scale = Math.min(w / srcW, h / srcH);
-    const drawW = srcW * scale;
-    const drawH = srcH * scale;
-    const dx = (w - drawW) / 2;
-    const dy = (h - drawH) / 2;
-    ctx.drawImage(source, dx, dy, drawW, drawH);
+    return { staffLines, lineSpacing: bestSpacing, notes: detectedNotes };
   }
 
   global.SheetOMR = {
     SAMPLE_SONGS,
     STEP_TO_NOTE,
     MIDI_TO_STEP,
-    renderSampleSheetToCanvas,
+    noteNameToDiatonicFromC4,
+    parseNoteString,
     drawSourceToScanCanvas,
     scanSheetCanvas,
   };

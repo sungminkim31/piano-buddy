@@ -1082,6 +1082,214 @@ html, body {
   border-color: #f2b9b7;
 }
 
+/* Source Mode Tabs (Library / Quick Builder / Photo Scan) */
+.source-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 14px;
+  margin-bottom: 16px;
+  border-bottom: 1.5px solid var(--border-soft);
+}
+
+.source-tab {
+  border: 1.5px solid var(--border-soft);
+  background: var(--bg-canvas);
+  color: var(--ink-secondary);
+  font-family: var(--font-display);
+  font-size: 0.9rem;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.source-tab:hover {
+  border-color: var(--accent-orange);
+  color: var(--ink-primary);
+}
+
+.source-tab.active {
+  background: var(--accent-orange);
+  border-color: var(--accent-orange);
+  color: #fff;
+}
+
+.source-panel {
+  display: none;
+}
+
+.source-panel.active {
+  display: block;
+}
+
+.library-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.io-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.sample-chip-wrap {
+  position: relative;
+  display: flex;
+}
+
+.sample-chip-wrap .sample-chip {
+  flex: 1;
+  padding-right: 32px;
+}
+
+.custom-del-btn {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-paper);
+  color: var(--ink-secondary);
+  font-weight: 800;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+.custom-del-btn:hover {
+  background: var(--accent-red);
+  color: #fff;
+  border-color: var(--accent-red);
+}
+
+.empty-custom-msg {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1.5px dashed var(--border-strong);
+  background: var(--bg-canvas);
+  color: var(--ink-secondary);
+  font-size: 0.86rem;
+}
+
+/* Quick Book Song Builder */
+.builder-row {
+  margin-bottom: 14px;
+}
+
+.field-label {
+  display: block;
+  font-size: 0.84rem;
+  font-weight: 800;
+  color: var(--ink-secondary);
+  margin-bottom: 6px;
+}
+
+.text-input {
+  width: 100%;
+  padding: 10px 13px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-body);
+  font-size: 0.94rem;
+  font-weight: 600;
+}
+
+.text-input:focus {
+  outline: none;
+  border-color: var(--accent-orange);
+  background: #fff;
+}
+
+.beat-picker-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.beat-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.beat-pill {
+  border: 1.5px solid var(--border-strong);
+  background: var(--bg-canvas);
+  color: var(--ink-secondary);
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  font-weight: 800;
+  padding: 4px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.beat-pill.active {
+  background: var(--accent-blue);
+  border-color: var(--accent-blue);
+  color: #fff;
+}
+
+.mini-builder-keyboard {
+  height: 118px;
+  border-radius: 10px;
+}
+
+.mini-builder-keyboard .key-label {
+  font-size: 0.65rem;
+}
+
+.mini-builder-keyboard .piano-key-black .key-label {
+  font-size: 0.55rem;
+}
+
+.quick-type-row {
+  display: flex;
+  gap: 8px;
+}
+
+.quick-type-row .text-input {
+  flex: 1;
+}
+
+.builder-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.builder-feedback {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--accent-teal);
+}
+
+/* Middle C Marker Dot on C4 key */
+.middle-c-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-orange);
+  margin-bottom: 4px;
+  pointer-events: none;
+}
+
 /* Responsive */
 @media (max-width: 860px) {
   .scan-layout {

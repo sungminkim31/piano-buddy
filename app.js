@@ -1,34 +1,47 @@
 /* ==========================================================================
-   app.js — PianoBuddy Controller: Staff Renderer, Falling-Notes Visualizer,
-            Interactive Keyboard, Recording Session, & Sequence Alignment Grader
+   app.js — PianoBuddy Controller: Alfred 1A Library, My Book Song Builder,
+            Grand Staff Renderer, Falling-Notes Visualizer, & Alignment Grader
    ========================================================================== */
 
 (function () {
   'use strict';
 
   const { PianoAudioEngine, midiToName } = window.PianoAudio;
-  const { SAMPLE_SONGS, MIDI_TO_STEP, renderSampleSheetToCanvas, drawSourceToScanCanvas, scanSheetCanvas } = window.SheetOMR;
+  const {
+    SAMPLE_SONGS,
+    noteNameToDiatonicFromC4,
+    parseNoteString,
+    drawSourceToScanCanvas,
+    scanSheetCanvas,
+  } = window.SheetOMR;
 
   const audio = new PianoAudioEngine();
 
-  // 2-Octave Keyboard: C4 (60) to C6 (84) -> 15 white keys, 10 black keys
-  const KEY_MIN_MIDI = 60;
-  const KEY_MAX_MIDI = 84;
-  const WHITE_KEY_NOTES = [0, 2, 4, 5, 7, 9, 11]; // C, D, E, F, G, A, B
-  const DIATONIC_SCALE_MIDIS = [60, 62, 64, 65, 67, 69, 71, 72, 74, 76, 77, 79, 81, 83, 84];
+  // Keyboard Range: C3 (48) to E5 (76) -> 17 white keys, 12 black keys
+  // Covers Alfred Level 1A: LH C Position (C3-G3), Middle C (F3-G4), C Position (C4-G4), G Position (G3-D5)
+  const KEY_MIN_MIDI = 48;
+  const KEY_MAX_MIDI = 76;
+  const WHITE_KEY_NOTES = [0, 2, 4, 5, 7, 9, 11];
+  const CHROMATIC_RANGE = Array.from({ length: KEY_MAX_MIDI - KEY_MIN_MIDI + 1 }, (_, i) => KEY_MIN_MIDI + i);
 
-  // Computer keyboard mapping for easy play without a piano nearby
+  const STORAGE_KEY = 'pianobuddy_custom_songs_v1';
+
+  // Computer keyboard mapping (C4-E5)
   const KEYBOARD_MAP = {
     a: 60, w: 61, s: 62, e: 63, d: 64, f: 65, t: 66,
     g: 67, y: 68, h: 69, u: 70, j: 71, k: 72, o: 73,
     l: 74, p: 75, ';': 76,
   };
 
-  // Application State
   const state = {
     activeStep: 'scan',
-    songTitle: 'Twinkle Twinkle Little Star',
+    activeSourceTab: 'library',
+    activeSongKey: 'jingle_bells',
+    songTitle: 'Jingle Bells!',
     notes: [], // [{ name, midi, beats }]
+    customSongs: [], // [{ id, title, notes }]
+    builderBeats: 1,
+
     bpm: 84,
     showNoteNames: true,
     metronomeOn: false,
@@ -52,13 +65,12 @@
     recStartTimeMs: 0,
     recRaf: null,
     recCurrentIdx: -1,
-    playedEvents: [], // [{ midi, name, timeSec }]
-    lastGrades: null, // array matching notes: { status: 'perfect'|'close'|'miss', playedName, timingDeltaMs }
+    playedEvents: [],
+    lastGrades: null,
     recordedAudioUrl: null,
     playbackAudioEl: null,
   };
 
-  // DOM References
   const dom = {
     stepBtns: document.querySelectorAll('.step-btn'),
     panels: {
@@ -68,8 +80,32 @@
     },
     currentSongName: document.getElementById('current-song-name'),
     currentNoteCount: document.getElementById('current-note-count'),
+    editorSongHeading: document.getElementById('editor-song-heading'),
 
-    // Step 1
+    // Source tabs
+    sourceTabs: document.querySelectorAll('.source-tab'),
+    sourcePanels: {
+      library: document.getElementById('src-panel-library'),
+      builder: document.getElementById('src-panel-builder'),
+      photo: document.getElementById('src-panel-photo'),
+    },
+    alfredGrid: document.getElementById('alfred-songs-grid'),
+    customGrid: document.getElementById('custom-songs-grid'),
+    bonusGrid: document.getElementById('bonus-songs-grid'),
+    btnExportSongs: document.getElementById('btn-export-songs'),
+    fileImportSongs: document.getElementById('file-import-songs'),
+
+    // Builder
+    builderTitle: document.getElementById('builder-song-title'),
+    beatPills: document.querySelectorAll('.beat-pill'),
+    pianoBuilder: document.getElementById('piano-keyboard-builder'),
+    builderTextNotes: document.getElementById('builder-text-notes'),
+    btnParseNotes: document.getElementById('btn-parse-notes'),
+    btnSaveCustom: document.getElementById('btn-save-custom-song'),
+    btnClearNotes: document.getElementById('btn-clear-notes'),
+    builderFeedback: document.getElementById('builder-feedback'),
+
+    // Photo Scan
     btnOpenCamera: document.getElementById('btn-open-camera'),
     btnCloseCamera: document.getElementById('btn-close-camera'),
     btnSnapPhoto: document.getElementById('btn-snap-photo'),
@@ -78,7 +114,8 @@
     fileSheetUpload: document.getElementById('file-sheet-upload'),
     scanCanvas: document.getElementById('scan-canvas'),
     scanStatusText: document.getElementById('scan-status-text'),
-    sampleChips: document.querySelectorAll('.sample-chip'),
+
+    // Notes editor
     detectedNotesList: document.getElementById('detected-notes-list'),
     btnAddNote: document.getElementById('btn-add-note'),
     btnGoLearn: document.getElementById('btn-go-learn'),
@@ -108,7 +145,6 @@
     countinOverlay: document.getElementById('countin-overlay'),
     countinText: document.getElementById('countin-text'),
     playStaffSvg: document.getElementById('play-staff-svg'),
-    playStaffTitle: document.getElementById('play-staff-title'),
     gradeReport: document.getElementById('grade-report'),
     gradeStars: document.getElementById('grade-stars'),
     gradeHeadline: document.getElementById('grade-headline'),
@@ -124,8 +160,26 @@
   };
 
   /* ========================================================================
-     1. Navigation & Global Song Sync
+     1. Navigation, Storage & Song Selection
      ======================================================================== */
+
+  function loadCustomSongsFromStorage() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      state.customSongs = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(state.customSongs)) state.customSongs = [];
+    } catch (_) {
+      state.customSongs = [];
+    }
+  }
+
+  function saveCustomSongsToStorage() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state.customSongs));
+    } catch (_) {
+      // ignore storage quota errors
+    }
+  }
 
   function switchStep(stepName) {
     if (state.isPlayingDemo) stopDemoPlayback();
@@ -133,12 +187,8 @@
     closeCamera();
 
     state.activeStep = stepName;
-    dom.stepBtns.forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.step === stepName);
-    });
-    Object.keys(dom.panels).forEach((key) => {
-      dom.panels[key].classList.toggle('active', key === stepName);
-    });
+    dom.stepBtns.forEach((btn) => btn.classList.toggle('active', btn.dataset.step === stepName));
+    Object.keys(dom.panels).forEach((key) => dom.panels[key].classList.toggle('active', key === stepName));
 
     if (stepName === 'learn') {
       renderStaffSVG(dom.learnStaffSvg, state.notes, {
@@ -156,9 +206,23 @@
     }
   }
 
+  function switchSourceTab(srcName) {
+    state.activeSourceTab = srcName;
+    dom.sourceTabs.forEach((t) => {
+      const active = t.dataset.src === srcName;
+      t.classList.toggle('active', active);
+      t.setAttribute('aria-selected', String(active));
+    });
+    Object.keys(dom.sourcePanels).forEach((k) => {
+      dom.sourcePanels[k].classList.toggle('active', k === srcName);
+    });
+    if (srcName !== 'photo') closeCamera();
+  }
+
   function updateSongHeader() {
     dom.currentSongName.textContent = state.songTitle;
     dom.currentNoteCount.textContent = `${state.notes.length} notes`;
+    dom.editorSongHeading.textContent = state.songTitle || 'Song Notes';
   }
 
   function computeSongTimeline(notes) {
@@ -171,28 +235,137 @@
     });
   }
 
-  /* ========================================================================
-     2. Step 1 — Sheet Music Scanning, Camera, Upload & Note Editor
-     ======================================================================== */
+  function renderLibraryGrids() {
+    dom.alfredGrid.innerHTML = '';
+    dom.bonusGrid.innerHTML = '';
+    dom.customGrid.innerHTML = '';
 
-  function loadAndScanSample(songKey) {
-    dom.sampleChips.forEach((c) => c.classList.toggle('active', c.dataset.song === songKey));
-    const song = renderSampleSheetToCanvas(dom.scanCanvas, songKey);
-    const result = scanSheetCanvas(dom.scanCanvas);
+    Object.entries(SAMPLE_SONGS).forEach(([key, song]) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'sample-chip' + (state.activeSongKey === key ? ' active' : '');
+      btn.innerHTML = `<strong>${song.title}</strong><span>${song.position} · ${song.notes.length} notes</span>`;
+      btn.addEventListener('click', () => selectSong(key, song.title, song.notes));
+      if (song.category === 'alfred') dom.alfredGrid.appendChild(btn);
+      else dom.bonusGrid.appendChild(btn);
+    });
 
-    state.songTitle = song.title;
-    // Use OMR detected notes (falls back cleanly if canvas was empty)
-    if (result.notes.length >= 4) {
-      state.notes = result.notes.map((n) => ({ name: n.name, midi: n.midi, beats: n.beats }));
-      dom.scanStatusText.textContent = `Scanned "${song.title}" — found ${result.notes.length} notes on the treble staff!`;
+    if (state.customSongs.length === 0) {
+      dom.customGrid.innerHTML =
+        '<p class="empty-custom-msg">No saved book songs yet. Click <strong>+ My Book Song Builder</strong> above to tap in any song from your physical Alfred 1A book!</p>';
     } else {
-      state.notes = song.notes.map((n) => ({ ...n }));
-      dom.scanStatusText.textContent = `Loaded "${song.title}" (${state.notes.length} notes).`;
+      state.customSongs.forEach((song) => {
+        const wrap = document.createElement('div');
+        wrap.className = 'sample-chip-wrap';
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'sample-chip' + (state.activeSongKey === song.id ? ' active' : '');
+        btn.innerHTML = `<strong>${song.title}</strong><span>My Book · ${song.notes.length} notes</span>`;
+        btn.addEventListener('click', () => {
+          selectSong(song.id, song.title, song.notes);
+          dom.builderTitle.value = song.title;
+        });
+
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.className = 'custom-del-btn';
+        del.textContent = '×';
+        del.title = 'Delete saved song';
+        del.addEventListener('click', (e) => {
+          e.stopPropagation();
+          state.customSongs = state.customSongs.filter((s) => s.id !== song.id);
+          saveCustomSongsToStorage();
+          renderLibraryGrids();
+        });
+
+        wrap.append(btn, del);
+        dom.customGrid.appendChild(wrap);
+      });
     }
+  }
+
+  function selectSong(key, title, notes) {
+    state.activeSongKey = key;
+    state.songTitle = title;
+    state.notes = notes.map((n) => ({ ...n }));
     state.lastGrades = null;
+    state.demoCurrentBeat = 0;
+    state.demoTriggeredIdx = -1;
+    state.waitTargetIdx = 0;
     dom.gradeReport.classList.add('hidden');
     updateSongHeader();
+    renderLibraryGrids();
     renderDetectedNotesEditor();
+  }
+
+  /* ========================================================================
+     2. Quick Book Song Builder & Photo Scanner
+     ======================================================================== */
+
+  function saveCurrentAsCustomSong() {
+    const title = dom.builderTitle.value.trim() || state.songTitle || 'My Book Song';
+    if (state.notes.length === 0) {
+      dom.builderFeedback.textContent = 'Add at least 1 note first!';
+      return;
+    }
+
+    const existingIdx = state.customSongs.findIndex((s) => s.title.toLowerCase() === title.toLowerCase());
+    const id = existingIdx >= 0 ? state.customSongs[existingIdx].id : 'custom_' + Date.now();
+    const record = { id, title, notes: state.notes.map((n) => ({ ...n })) };
+
+    if (existingIdx >= 0) state.customSongs[existingIdx] = record;
+    else state.customSongs.unshift(record);
+
+    saveCustomSongsToStorage();
+    state.activeSongKey = id;
+    state.songTitle = title;
+    updateSongHeader();
+    renderLibraryGrids();
+    dom.builderFeedback.textContent = `Saved "${title}" (${state.notes.length} notes)!`;
+    setTimeout(() => {
+      if (dom.builderFeedback.textContent.startsWith('Saved')) dom.builderFeedback.textContent = '';
+    }, 3200);
+  }
+
+  function exportCustomSongs() {
+    const blob = new Blob([JSON.stringify(state.customSongs, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'pianobuddy-my-book-songs.json';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function importCustomSongs(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      try {
+        const parsed = JSON.parse(e.target.result);
+        if (!Array.isArray(parsed)) return;
+        let added = 0;
+        parsed.forEach((s) => {
+          if (s && s.title && Array.isArray(s.notes) && s.notes.length > 0) {
+            const id = s.id || 'custom_' + Date.now() + '_' + added;
+            if (!state.customSongs.some((ex) => ex.id === id)) {
+              state.customSongs.push({ id, title: String(s.title), notes: s.notes });
+              added++;
+            }
+          }
+        });
+        saveCustomSongsToStorage();
+        renderLibraryGrids();
+        if (added > 0) {
+          const first = state.customSongs[state.customSongs.length - 1];
+          selectSong(first.id, first.title, first.notes);
+        }
+      } catch (_) {
+        // invalid json
+      }
+    };
+    reader.readAsText(file);
   }
 
   function handleUploadedImage(file) {
@@ -203,18 +376,19 @@
       img.onload = () => {
         drawSourceToScanCanvas(dom.scanCanvas, img);
         const result = scanSheetCanvas(dom.scanCanvas);
-        dom.sampleChips.forEach((c) => c.classList.remove('active'));
+        state.activeSongKey = '';
         state.songTitle = file.name.replace(/\.[^.]+$/, '') || 'My Scanned Music';
 
         if (result.notes.length > 0) {
           state.notes = result.notes.map((n) => ({ name: n.name, midi: n.midi, beats: n.beats }));
           dom.scanStatusText.textContent = `Detected ${result.notes.length} notes! Tap any note on the right to hear or adjust it.`;
         } else {
-          dom.scanStatusText.textContent = 'Could not spot clear dark noteheads on 5 staff lines. Try a brighter, closer photo or edit notes on the right!';
+          dom.scanStatusText.textContent = 'Could not spot clear dark noteheads on 5 staff lines. Try "My Book Song Builder" to tap them in fast!';
         }
         state.lastGrades = null;
         dom.gradeReport.classList.add('hidden');
         updateSongHeader();
+        renderLibraryGrids();
         renderDetectedNotesEditor();
       };
       img.src = e.target.result;
@@ -224,7 +398,7 @@
 
   async function openCamera() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      dom.scanStatusText.textContent = 'Camera is not available here. Use "Upload Photo" or pick a starter sheet below!';
+      dom.scanStatusText.textContent = 'Camera is not available here. Use "Upload Photo" or "My Book Song Builder"!';
       return;
     }
     try {
@@ -235,8 +409,8 @@
       dom.cameraVideo.srcObject = state.cameraStream;
       dom.cameraContainer.classList.remove('hidden');
       dom.scanStatusText.textContent = 'Line up the 5 music staff lines inside the frame, then tap Snap Picture!';
-    } catch (err) {
-      dom.scanStatusText.textContent = 'Camera permission denied. You can upload a photo instead!';
+    } catch (_) {
+      dom.scanStatusText.textContent = 'Camera permission denied. You can upload a photo or tap notes in the Builder!';
     }
   }
 
@@ -254,26 +428,30 @@
     drawSourceToScanCanvas(dom.scanCanvas, dom.cameraVideo);
     closeCamera();
     const result = scanSheetCanvas(dom.scanCanvas);
-    dom.sampleChips.forEach((c) => c.classList.remove('active'));
+    state.activeSongKey = '';
     state.songTitle = 'Camera Sheet Photo';
     if (result.notes.length > 0) {
       state.notes = result.notes.map((n) => ({ name: n.name, midi: n.midi, beats: n.beats }));
       dom.scanStatusText.textContent = `Photo scanned! Found ${result.notes.length} notes. Check or tweak them on the right.`;
     } else {
-      dom.scanStatusText.textContent = 'No clear notes detected in that snapshot. Try closer lighting or add/adjust notes on the right!';
+      dom.scanStatusText.textContent = 'No clear notes detected. Try "My Book Song Builder" for 100% accuracy!';
     }
     state.lastGrades = null;
     dom.gradeReport.classList.add('hidden');
     updateSongHeader();
+    renderLibraryGrids();
     renderDetectedNotesEditor();
   }
 
   function renderDetectedNotesEditor() {
     dom.detectedNotesList.innerHTML = '';
     if (state.notes.length === 0) {
-      dom.detectedNotesList.innerHTML = '<p class="card-sub">No notes yet — click "+ Add Note" or pick a starter song.</p>';
+      dom.detectedNotesList.innerHTML = '<p class="card-sub">No notes yet — pick a song on the left or tap keys in the Builder!</p>';
       return;
     }
+
+    const durLabel = (b) => (b >= 4 ? 'Whole' : b >= 3 ? '3 Beats' : b >= 2 ? 'Half' : b <= 0.5 ? '8th' : '1 Beat');
+    const nextDur = (b) => (b === 1 ? 2 : b === 2 ? 3 : b === 3 ? 4 : b === 4 ? 0.5 : 1);
 
     state.notes.forEach((note, idx) => {
       const pill = document.createElement('div');
@@ -289,23 +467,23 @@
       downBtn.type = 'button';
       downBtn.className = 'note-mini-btn';
       downBtn.textContent = '↓';
-      downBtn.title = 'Lower pitch one step';
+      downBtn.title = 'Lower pitch one half-step';
       downBtn.addEventListener('click', () => nudgeNote(idx, -1));
 
       const upBtn = document.createElement('button');
       upBtn.type = 'button';
       upBtn.className = 'note-mini-btn';
       upBtn.textContent = '↑';
-      upBtn.title = 'Raise pitch one step';
+      upBtn.title = 'Raise pitch one half-step';
       upBtn.addEventListener('click', () => nudgeNote(idx, 1));
 
       const durBtn = document.createElement('button');
       durBtn.type = 'button';
       durBtn.className = 'note-dur-btn';
-      durBtn.textContent = note.beats >= 2 ? 'Half' : note.beats <= 0.5 ? '8th' : '1 Beat';
-      durBtn.title = 'Toggle note length';
+      durBtn.textContent = durLabel(note.beats || 1);
+      durBtn.title = 'Cycle note length';
       durBtn.addEventListener('click', () => {
-        note.beats = note.beats === 1 ? 2 : note.beats === 2 ? 0.5 : 1;
+        note.beats = nextDur(note.beats || 1);
         renderDetectedNotesEditor();
       });
 
@@ -327,21 +505,15 @@
 
   function nudgeNote(idx, dir) {
     const note = state.notes[idx];
-    let scaleIdx = DIATONIC_SCALE_MIDIS.indexOf(note.midi);
-    if (scaleIdx === -1) {
-      // Nearest diatonic step
-      scaleIdx = DIATONIC_SCALE_MIDIS.findIndex((m) => m >= note.midi);
-      if (scaleIdx === -1) scaleIdx = DIATONIC_SCALE_MIDIS.length - 1;
-    }
-    const nextIdx = Math.max(0, Math.min(DIATONIC_SCALE_MIDIS.length - 1, scaleIdx + dir));
-    note.midi = DIATONIC_SCALE_MIDIS[nextIdx];
-    note.name = midiToName(note.midi);
+    const nextMidi = Math.max(KEY_MIN_MIDI, Math.min(KEY_MAX_MIDI, note.midi + dir));
+    note.midi = nextMidi;
+    note.name = midiToName(nextMidi);
     audio.playNote(note.midi, 0.45);
     renderDetectedNotesEditor();
   }
 
   /* ========================================================================
-     3. Interactive 2-Octave Piano Keyboard Builder
+     3. Interactive Piano Keyboard Builder (C3 to E5 with Middle C Dot)
      ======================================================================== */
 
   function buildPianoKeyboard(container, mode) {
@@ -351,7 +523,8 @@
       if (WHITE_KEY_NOTES.includes(m % 12)) whiteMidis.push(m);
     }
 
-    const totalWhite = whiteMidis.length; // 15 white keys
+    const totalWhite = whiteMidis.length; // 17 white keys
+    const blackWidthPct = (100 / totalWhite) * 0.66;
 
     whiteMidis.forEach((midi) => {
       const key = document.createElement('button');
@@ -360,16 +533,34 @@
       key.dataset.midi = String(midi);
       key.setAttribute('aria-label', midiToName(midi));
 
+      if (midi === 60) {
+        const dot = document.createElement('span');
+        dot.className = 'middle-c-dot';
+        dot.title = 'Middle C (C4)';
+        key.appendChild(dot);
+      }
+
       const lbl = document.createElement('span');
       lbl.className = 'key-label';
       lbl.textContent = midiToName(midi);
       key.appendChild(lbl);
 
-      attachKeyEvents(key, midi, mode);
+      key.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        if (mode === 'builder') {
+          audio.playNote(midi, 0.45);
+          flashPianoKey(container, midi, 'active', 180);
+          state.notes.push({ name: midiToName(midi), midi, beats: state.builderBeats });
+          updateSongHeader();
+          renderDetectedNotesEditor();
+          dom.detectedNotesList.scrollTop = dom.detectedNotesList.scrollHeight;
+        } else {
+          triggerUserPianoNote(midi, mode);
+        }
+      });
       container.appendChild(key);
     });
 
-    // Position black keys cleanly between their adjacent white keys
     whiteMidis.forEach((midi, wIdx) => {
       const nextMidi = midi + 1;
       if (nextMidi <= KEY_MAX_MIDI && !WHITE_KEY_NOTES.includes(nextMidi % 12)) {
@@ -379,26 +570,31 @@
         key.dataset.midi = String(nextMidi);
         key.setAttribute('aria-label', midiToName(nextMidi));
 
-        const leftPercent = ((wIdx + 1) / totalWhite) * 100 - 2.15;
-        key.style.left = `${leftPercent}%`;
+        key.style.width = `${blackWidthPct.toFixed(2)}%`;
+        const leftPercent = ((wIdx + 1) / totalWhite) * 100 - blackWidthPct / 2;
+        key.style.left = `${leftPercent.toFixed(2)}%`;
 
         const lbl = document.createElement('span');
         lbl.className = 'key-label';
         lbl.textContent = midiToName(nextMidi).replace(/\d/, '');
         key.appendChild(lbl);
 
-        attachKeyEvents(key, nextMidi, mode);
+        key.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          if (mode === 'builder') {
+            audio.playNote(nextMidi, 0.45);
+            flashPianoKey(container, nextMidi, 'active', 180);
+            state.notes.push({ name: midiToName(nextMidi), midi: nextMidi, beats: state.builderBeats });
+            updateSongHeader();
+            renderDetectedNotesEditor();
+            dom.detectedNotesList.scrollTop = dom.detectedNotesList.scrollHeight;
+          } else {
+            triggerUserPianoNote(nextMidi, mode);
+          }
+        });
         container.appendChild(key);
       }
     });
-  }
-
-  function attachKeyEvents(keyEl, midi, mode) {
-    const press = (e) => {
-      e.preventDefault();
-      triggerUserPianoNote(midi, mode);
-    };
-    keyEl.addEventListener('pointerdown', press);
   }
 
   function flashPianoKey(container, midi, className = 'active', durationMs = 260) {
@@ -413,7 +609,7 @@
     container.querySelectorAll(`.${className}`).forEach((el) => el.classList.remove(className));
   }
 
-  function triggerUserPianoNote(midi, sourceMode) {
+  function triggerUserPianoNote(midi) {
     audio.playNote(midi, 0.65);
     const name = midiToName(midi);
 
@@ -450,65 +646,103 @@
   }
 
   /* ========================================================================
-     4. Crisp SVG Musical Staff Renderer
+     4. Crisp SVG Musical Staff Renderer (Auto Grand Staff for Bass + Treble!)
      ======================================================================== */
 
   function renderStaffSVG(svgEl, notes, options = {}) {
     const { activeIdx = -1, grades = null, showNames = true } = options;
     const ns = 'http://www.w3.org/2000/svg';
     const noteCount = Math.max(notes.length, 1);
-    const width = Math.max(820, 120 + noteCount * 54);
-    const height = 152;
+    const hasBass = notes.some((n) => n.midi < 60);
+
+    const width = Math.max(820, 120 + noteCount * 52);
+    const lineSpacing = 14;
+    const trebleTop = 34;
+    const trebleBottom = trebleTop + 4 * lineSpacing; // E4 = 90
+    const bassTop = trebleBottom + 44; // A3 = 134
+    const bassBottom = bassTop + 4 * lineSpacing; // G2 = 190
+    const height = hasBass ? bassBottom + 42 : trebleBottom + 56;
+
     svgEl.setAttribute('viewBox', `0 0 ${width} ${height}`);
     svgEl.innerHTML = '';
 
-    const staffTop = 36;
-    const lineSpacing = 15;
-    const bottomLineY = staffTop + 4 * lineSpacing; // E4 = 96
-
-    // 5 Staff lines
-    for (let i = 0; i < 5; i++) {
-      const y = staffTop + i * lineSpacing;
-      const line = document.createElementNS(ns, 'line');
-      line.setAttribute('x1', '20');
-      line.setAttribute('x2', String(width - 20));
-      line.setAttribute('y1', String(y));
-      line.setAttribute('y2', String(y));
-      line.setAttribute('stroke', '#b5a898');
-      line.setAttribute('stroke-width', '1.6');
-      svgEl.appendChild(line);
+    function drawStaffLines(topY) {
+      for (let i = 0; i < 5; i++) {
+        const y = topY + i * lineSpacing;
+        const line = document.createElementNS(ns, 'line');
+        line.setAttribute('x1', '22');
+        line.setAttribute('x2', String(width - 20));
+        line.setAttribute('y1', String(y));
+        line.setAttribute('y2', String(y));
+        line.setAttribute('stroke', '#b5a898');
+        line.setAttribute('stroke-width', '1.5');
+        svgEl.appendChild(line);
+      }
     }
 
-    // Treble Clef glyph
-    const clef = document.createElementNS(ns, 'text');
-    clef.setAttribute('x', '24');
-    clef.setAttribute('y', String(bottomLineY + 1));
-    clef.setAttribute('font-size', '64');
-    clef.setAttribute('font-family', 'Georgia, serif');
-    clef.setAttribute('fill', '#2d2620');
-    clef.textContent = '𝄞';
-    svgEl.appendChild(clef);
+    drawStaffLines(trebleTop);
+    if (hasBass) {
+      drawStaffLines(bassTop);
+      // Left grand-staff connector bar
+      const brace = document.createElementNS(ns, 'line');
+      brace.setAttribute('x1', '22');
+      brace.setAttribute('x2', '22');
+      brace.setAttribute('y1', String(trebleTop));
+      brace.setAttribute('y2', String(bassBottom));
+      brace.setAttribute('stroke', '#2d2620');
+      brace.setAttribute('stroke-width', '3');
+      svgEl.appendChild(brace);
+    }
+
+    // Treble Clef
+    const trebleClef = document.createElementNS(ns, 'text');
+    trebleClef.setAttribute('x', '28');
+    trebleClef.setAttribute('y', String(trebleBottom + 1));
+    trebleClef.setAttribute('font-size', '58');
+    trebleClef.setAttribute('font-family', 'Georgia, serif');
+    trebleClef.setAttribute('fill', '#2d2620');
+    trebleClef.textContent = '𝄞';
+    svgEl.appendChild(trebleClef);
+
+    // Bass Clef
+    if (hasBass) {
+      const bassClef = document.createElementNS(ns, 'text');
+      bassClef.setAttribute('x', '29');
+      bassClef.setAttribute('y', String(bassTop + 42));
+      bassClef.setAttribute('font-size', '44');
+      bassClef.setAttribute('font-family', 'Georgia, serif');
+      bassClef.setAttribute('fill', '#2d2620');
+      bassClef.textContent = '𝄢';
+      svgEl.appendChild(bassClef);
+    }
 
     const startX = 92;
-    const usableW = width - startX - 38;
+    const usableW = width - startX - 36;
     const spacingX = noteCount > 1 ? usableW / (noteCount - 1) : 0;
 
     let beatAccum = 0;
     notes.forEach((note, idx) => {
       const x = noteCount === 1 ? startX + usableW / 2 : startX + idx * spacingX;
-      const step = MIDI_TO_STEP[note.midi] !== undefined ? MIDI_TO_STEP[note.midi] : 0;
-      const y = bottomLineY - step * (lineSpacing / 2);
+      const { stepFromC4, accidental } = noteNameToDiatonicFromC4(note.name);
+      const isBassNote = hasBass && note.midi < 60;
+
+      // Vertical position:
+      // Treble: E4 is stepFromC4 = 2 at trebleBottom -> y = trebleBottom - (stepFromC4 - 2) * (lineSpacing / 2)
+      // Bass: A3 is stepFromC4 = -2 at bassTop -> y = bassTop - (stepFromC4 - (-2)) * (lineSpacing / 2)
+      const y = isBassNote
+        ? bassTop - (stepFromC4 + 2) * (lineSpacing / 2)
+        : trebleBottom - (stepFromC4 - 2) * (lineSpacing / 2);
 
       // Measure barline every 4 beats
-      if (idx > 0 && beatAccum > 0 && beatAccum % 4 === 0) {
+      if (idx > 0 && beatAccum > 0 && Math.abs(beatAccum % 4) < 0.01) {
         const barX = x - spacingX / 2;
         const bar = document.createElementNS(ns, 'line');
         bar.setAttribute('x1', String(barX));
         bar.setAttribute('x2', String(barX));
-        bar.setAttribute('y1', String(staffTop));
-        bar.setAttribute('y2', String(bottomLineY));
+        bar.setAttribute('y1', String(trebleTop));
+        bar.setAttribute('y2', String(hasBass ? bassBottom : trebleBottom));
         bar.setAttribute('stroke', '#cfc3b4');
-        bar.setAttribute('stroke-width', '1.5');
+        bar.setAttribute('stroke-width', '1.4');
         svgEl.appendChild(bar);
       }
       beatAccum += note.beats || 1;
@@ -517,15 +751,14 @@
       if (idx === activeIdx) {
         const halo = document.createElementNS(ns, 'rect');
         halo.setAttribute('x', String(x - 16));
-        halo.setAttribute('y', String(staffTop - 16));
+        halo.setAttribute('y', String(trebleTop - 14));
         halo.setAttribute('width', '32');
-        halo.setAttribute('height', String(bottomLineY - staffTop + 44));
+        halo.setAttribute('height', String((hasBass ? bassBottom : trebleBottom) - trebleTop + 34));
         halo.setAttribute('rx', '10');
         halo.setAttribute('fill', 'rgba(61, 90, 128, 0.14)');
         svgEl.appendChild(halo);
       }
 
-      // Color by grade or active state
       let color = '#2d2620';
       if (grades && grades[idx]) {
         if (grades[idx].status === 'perfect') color = '#2a9d8f';
@@ -535,52 +768,78 @@
         color = '#e86f3c';
       }
 
-      // Ledger line for C4 or high notes
-      if (step <= -2) {
+      // Middle C ledger line on treble staff
+      if (!isBassNote && stepFromC4 <= 0) {
         const led = document.createElementNS(ns, 'line');
         led.setAttribute('x1', String(x - 12));
         led.setAttribute('x2', String(x + 12));
-        led.setAttribute('y1', String(bottomLineY + lineSpacing));
-        led.setAttribute('y2', String(bottomLineY + lineSpacing));
+        led.setAttribute('y1', String(trebleBottom + lineSpacing));
+        led.setAttribute('y2', String(trebleBottom + lineSpacing));
         led.setAttribute('stroke', color);
         led.setAttribute('stroke-width', '1.8');
         svgEl.appendChild(led);
       }
 
+      // Accidental (#) if sharp
+      if (accidental === '#') {
+        const sh = document.createElementNS(ns, 'text');
+        sh.setAttribute('x', String(x - 17));
+        sh.setAttribute('y', String(y + 5));
+        sh.setAttribute('font-size', '15');
+        sh.setAttribute('font-weight', '800');
+        sh.setAttribute('fill', color);
+        sh.textContent = '♯';
+        svgEl.appendChild(sh);
+      }
+
       // Notehead
+      const beats = note.beats || 1;
       const head = document.createElementNS(ns, 'ellipse');
       head.setAttribute('cx', String(x));
       head.setAttribute('cy', String(y));
-      head.setAttribute('rx', '7.2');
-      head.setAttribute('ry', '5.4');
+      head.setAttribute('rx', '7');
+      head.setAttribute('ry', '5.2');
       head.setAttribute('transform', `rotate(-16 ${x} ${y})`);
-      if ((note.beats || 1) >= 2) {
+      if (beats >= 2) {
         head.setAttribute('fill', '#fffdf9');
         head.setAttribute('stroke', color);
-        head.setAttribute('stroke-width', '2.5');
+        head.setAttribute('stroke-width', '2.4');
       } else {
         head.setAttribute('fill', color);
       }
       svgEl.appendChild(head);
 
-      // Stem
-      const stem = document.createElementNS(ns, 'line');
-      if (step < 4) {
-        stem.setAttribute('x1', String(x + 6.5));
-        stem.setAttribute('x2', String(x + 6.5));
-        stem.setAttribute('y1', String(y));
-        stem.setAttribute('y2', String(y - 34));
-      } else {
-        stem.setAttribute('x1', String(x - 6.5));
-        stem.setAttribute('x2', String(x - 6.5));
-        stem.setAttribute('y1', String(y));
-        stem.setAttribute('y2', String(y + 34));
+      // Dotted half dot (3 beats)
+      if (beats === 3 || beats === 1.5) {
+        const dot = document.createElementNS(ns, 'circle');
+        dot.setAttribute('cx', String(x + 12));
+        dot.setAttribute('cy', String(y));
+        dot.setAttribute('r', '2.3');
+        dot.setAttribute('fill', color);
+        svgEl.appendChild(dot);
       }
-      stem.setAttribute('stroke', color);
-      stem.setAttribute('stroke-width', '1.9');
-      svgEl.appendChild(stem);
 
-      // Optional Note Name Label underneath for 8-year-old learners
+      // Stem (no stem for whole notes >= 4 beats)
+      if (beats < 4) {
+        const stem = document.createElementNS(ns, 'line');
+        const stemUp = isBassNote ? stepFromC4 < -6 : stepFromC4 < 6;
+        if (stemUp) {
+          stem.setAttribute('x1', String(x + 6.2));
+          stem.setAttribute('x2', String(x + 6.2));
+          stem.setAttribute('y1', String(y));
+          stem.setAttribute('y2', String(y - 32));
+        } else {
+          stem.setAttribute('x1', String(x - 6.2));
+          stem.setAttribute('x2', String(x - 6.2));
+          stem.setAttribute('y1', String(y));
+          stem.setAttribute('y2', String(y + 32));
+        }
+        stem.setAttribute('stroke', color);
+        stem.setAttribute('stroke-width', '1.8');
+        svgEl.appendChild(stem);
+      }
+
+      // Note Name Label underneath
       if (showNames) {
         const lbl = document.createElementNS(ns, 'text');
         lbl.setAttribute('x', String(x));
@@ -608,11 +867,10 @@
     const whiteW = canvasWidth / whiteMidis.length;
     const wIdx = whiteMidis.indexOf(midi);
     if (wIdx !== -1) {
-      return { x: wIdx * whiteW + 3, w: whiteW - 6, isBlack: false };
+      return { x: wIdx * whiteW + 2, w: whiteW - 4, isBlack: false };
     }
-    // Black key sits between previous white key and next
     const prevWhiteIdx = whiteMidis.indexOf(midi - 1);
-    const bw = whiteW * 0.62;
+    const bw = whiteW * 0.64;
     const bx = (prevWhiteIdx + 1) * whiteW - bw / 2;
     return { x: bx, w: bw, isBlack: true };
   }
@@ -626,13 +884,12 @@
     ctx.fillStyle = '#221c18';
     ctx.fillRect(0, 0, w, h);
 
-    // Subtle vertical lane dividers for C keys
     const whiteMidis = [];
     for (let m = KEY_MIN_MIDI; m <= KEY_MAX_MIDI; m++) {
       if (WHITE_KEY_NOTES.includes(m % 12)) whiteMidis.push(m);
     }
     const whiteW = w / whiteMidis.length;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.07)';
     ctx.lineWidth = 1;
     whiteMidis.forEach((m, i) => {
       if (m % 12 === 0 && i > 0) {
@@ -643,7 +900,6 @@
       }
     });
 
-    // Hit line near bottom
     ctx.strokeStyle = 'rgba(232, 111, 60, 0.45)';
     ctx.lineWidth = 2;
     ctx.beginPath();
@@ -652,7 +908,7 @@
     ctx.stroke();
 
     const timeline = computeSongTimeline(state.notes);
-    const pixelsPerBeat = 56;
+    const pixelsPerBeat = 54;
     const currentBeat = state.waitMode
       ? (timeline[state.waitTargetIdx] ? timeline[state.waitTargetIdx].startBeat : 0)
       : state.demoCurrentBeat;
@@ -670,18 +926,21 @@
         (state.waitMode && idx === state.waitTargetIdx) ||
         (!state.waitMode && currentBeat >= n.startBeat && currentBeat < n.endBeat);
 
+      // Left-hand (< C4) in warm blue, Right-hand (>= C4) in teal, active in orange
       ctx.fillStyle = isActive
         ? '#e86f3c'
+        : n.midi < 60
+        ? '#4c77ad'
         : rect.isBlack
-        ? '#648dc2'
+        ? '#8b6ec4'
         : '#2a9d8f';
 
-      roundRect(ctx, rect.x, topY, rect.w, noteH, 8);
+      roundRect(ctx, rect.x, topY, rect.w, noteH, 7);
       ctx.fill();
 
       if (state.showNoteNames && noteH >= 22) {
         ctx.fillStyle = '#fffdf9';
-        ctx.font = 'bold 12px Fredoka, Nunito, sans-serif';
+        ctx.font = 'bold 11px Fredoka, Nunito, sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(n.name.replace(/\d/, ''), rect.x + rect.w / 2, topY + noteH / 2 + 4);
       }
@@ -704,9 +963,7 @@
 
   function startDemoPlayback() {
     if (state.notes.length === 0) return;
-    if (state.waitMode) {
-      toggleWaitMode(false);
-    }
+    if (state.waitMode) toggleWaitMode(false);
     audio.ensureContext();
     state.isPlayingDemo = true;
     state.demoLastTs = performance.now();
@@ -728,14 +985,12 @@
       state.demoLastTs = now;
       state.demoCurrentBeat += dtSec * (state.bpm / 60);
 
-      // Metronome click on whole beats
       const beatInt = Math.floor(state.demoCurrentBeat);
       if (state.metronomeOn && beatInt > state.demoLastBeatInt && state.demoCurrentBeat < totalBeats) {
         state.demoLastBeatInt = beatInt;
         audio.playMetronomeClick(beatInt % 4 === 0);
       }
 
-      // Trigger notes as playhead crosses them
       for (let i = state.demoTriggeredIdx + 1; i < timeline.length; i++) {
         if (state.demoCurrentBeat >= timeline[i].startBeat) {
           state.demoTriggeredIdx = i;
@@ -836,7 +1091,6 @@
     dom.btnStartRecord.classList.add('recording');
     dom.labelRecordBtn.textContent = 'Stop & Grade Now';
 
-    // Try opening microphone for real acoustic/digital piano pitch detection
     const micRes = await audio.startMicRecording((pitchInfo) => {
       if (!pitchInfo) {
         dom.heardNoteReadout.textContent = '—';
@@ -858,7 +1112,6 @@
       dom.heardNoteReadout.textContent = 'Keys Mode';
     }
 
-    // 4-Beat Count-In before recording starts
     state.isCountingIn = true;
     dom.countinOverlay.classList.remove('hidden');
     const beatMs = (60 / state.bpm) * 1000;
@@ -880,7 +1133,7 @@
 
     const timeline = computeSongTimeline(state.notes);
     const totalBeats = timeline[timeline.length - 1].endBeat;
-    const totalDurationSec = (totalBeats * 60) / state.bpm + 1.4; // generous tail for kids
+    const totalDurationSec = (totalBeats * 60) / state.bpm + 1.4;
 
     let lastMetBeat = -1;
     const loop = (now) => {
@@ -894,7 +1147,6 @@
         audio.playMetronomeClick(beatInt % 4 === 0);
       }
 
-      // Highlight current guide note on staff & keyboard
       let activeIdx = -1;
       for (let i = 0; i < timeline.length; i++) {
         if (currentBeat >= timeline[i].startBeat && currentBeat < timeline[i].endBeat) {
@@ -949,16 +1201,9 @@
     const audioUrl = await audio.stopMicRecording();
     state.recordedAudioUrl = audioUrl;
 
-    if (shouldGrade) {
-      gradePerformance();
-    }
+    if (shouldGrade) gradePerformance();
   }
 
-  /**
-   * Sequence Alignment Grader (Needleman-Wunsch style DP)
-   * Aligns played notes to expected sheet notes so one missed note doesn't
-   * cascade into false errors for the rest of the song.
-   */
   function gradePerformance() {
     const timeline = computeSongTimeline(state.notes);
     const expected = timeline.map((n) => ({
@@ -970,92 +1215,57 @@
     const M = expected.length;
     const N = played.length;
 
-    // DP alignment matrix
     const dp = Array.from({ length: M + 1 }, () => new Float32Array(N + 1));
     const back = Array.from({ length: M + 1 }, () => new Int8Array(N + 1));
-    const GAP_EXP = -1.2; // missed expected note
-    const GAP_PLAY = -0.6; // extra played note
+    const GAP_EXP = -1.2;
+    const GAP_PLAY = -0.6;
 
-    for (let i = 1; i <= M; i++) {
-      dp[i][0] = i * GAP_EXP;
-      back[i][0] = 1; // up (missed expected)
-    }
-    for (let j = 1; j <= N; j++) {
-      dp[0][j] = j * GAP_PLAY;
-      back[0][j] = 2; // left (extra played)
-    }
+    for (let i = 1; i <= M; i++) { dp[i][0] = i * GAP_EXP; back[i][0] = 1; }
+    for (let j = 1; j <= N; j++) { dp[0][j] = j * GAP_PLAY; back[0][j] = 2; }
 
     for (let i = 1; i <= M; i++) {
       for (let j = 1; j <= N; j++) {
         const pitchDiff = Math.abs(expected[i - 1].midi - played[j - 1].midi);
         const timeDiff = Math.abs(expected[i - 1].expectedSec - played[j - 1].timeSec);
-        // Allow octave-tolerant bonus if same pitch class (some acoustic overtones jump an octave)
         const sameNote = pitchDiff === 0;
         const octaveMatch = pitchDiff === 12;
 
         let matchScore = -1.6;
-        if (sameNote) {
-          matchScore = 3.0 - Math.min(1.5, timeDiff * 0.65);
-        } else if (octaveMatch) {
-          matchScore = 1.8 - Math.min(1.0, timeDiff * 0.65);
-        }
+        if (sameNote) matchScore = 3.0 - Math.min(1.5, timeDiff * 0.65);
+        else if (octaveMatch) matchScore = 1.8 - Math.min(1.0, timeDiff * 0.65);
 
         const diag = dp[i - 1][j - 1] + matchScore;
         const up = dp[i - 1][j] + GAP_EXP;
         const left = dp[i][j - 1] + GAP_PLAY;
 
-        if (diag >= up && diag >= left) {
-          dp[i][j] = diag;
-          back[i][j] = 0;
-        } else if (up >= left) {
-          dp[i][j] = up;
-          back[i][j] = 1;
-        } else {
-          dp[i][j] = left;
-          back[i][j] = 2;
-        }
+        if (diag >= up && diag >= left) { dp[i][j] = diag; back[i][j] = 0; }
+        else if (up >= left) { dp[i][j] = up; back[i][j] = 1; }
+        else { dp[i][j] = left; back[i][j] = 2; }
       }
     }
 
-    // Backtrack matches for each expected note
     const matchedPlayed = new Array(M).fill(null);
     let i = M;
     let j = N;
     while (i > 0 && j > 0) {
-      if (back[i][j] === 0) {
-        matchedPlayed[i - 1] = played[j - 1];
-        i--;
-        j--;
-      } else if (back[i][j] === 1) {
-        i--;
-      } else {
-        j--;
-      }
+      if (back[i][j] === 0) { matchedPlayed[i - 1] = played[j - 1]; i--; j--; }
+      else if (back[i][j] === 1) i--;
+      else j--;
     }
 
-    // Compute per-note grades
     const beatSec = 60 / state.bpm;
     const grades = expected.map((exp, idx) => {
       const p = matchedPlayed[idx];
-      if (!p) {
-        return { expected: exp.name, status: 'miss', playedName: 'Missed', timingDeltaMs: null };
-      }
+      if (!p) return { expected: exp.name, status: 'miss', playedName: 'Missed', timingDeltaMs: null };
       const samePitch = p.midi === exp.midi || Math.abs(p.midi - exp.midi) === 12;
       const deltaSec = p.timeSec - exp.expectedSec;
-      const absDelta = Math.abs(deltaSec);
-
-      if (!samePitch) {
-        return { expected: exp.name, status: 'miss', playedName: p.name, timingDeltaMs: Math.round(deltaSec * 1000) };
-      }
-      if (absDelta <= beatSec * 0.48) {
-        return { expected: exp.name, status: 'perfect', playedName: p.name, timingDeltaMs: Math.round(deltaSec * 1000) };
-      }
+      if (!samePitch) return { expected: exp.name, status: 'miss', playedName: p.name, timingDeltaMs: Math.round(deltaSec * 1000) };
+      if (Math.abs(deltaSec) <= beatSec * 0.48) return { expected: exp.name, status: 'perfect', playedName: p.name, timingDeltaMs: Math.round(deltaSec * 1000) };
       return { expected: exp.name, status: 'close', playedName: p.name, timingDeltaMs: Math.round(deltaSec * 1000) };
     });
 
     state.lastGrades = grades;
 
-    // Aggregate metrics
     const rightPitchCount = grades.filter((g) => g.status === 'perfect' || g.status === 'close').length;
     const perfectTimingCount = grades.filter((g) => g.status === 'perfect').length;
     const closeTimingCount = grades.filter((g) => g.status === 'close').length;
@@ -1064,7 +1274,6 @@
     const timingPct = Math.round(((perfectTimingCount + closeTimingCount * 0.55) / M) * 100);
     const overallPct = Math.round(pitchPct * 0.65 + timingPct * 0.35);
 
-    // Star rating (1 to 5 stars)
     const stars = overallPct >= 92 ? 5 : overallPct >= 78 ? 4 : overallPct >= 60 ? 3 : overallPct >= 35 ? 2 : 1;
 
     const messages = {
@@ -1084,10 +1293,8 @@
     dom.metricPitch.textContent = `${pitchPct}%`;
     dom.metricTiming.textContent = `${timingPct}%`;
 
-    // Show Play My Recording button if mic captured audio
     dom.btnPlaybackRecording.classList.toggle('hidden', !state.recordedAudioUrl);
 
-    // Note-by-note chips
     dom.noteBreakdown.innerHTML = '';
     grades.forEach((g, idx) => {
       const chip = document.createElement('span');
@@ -1103,7 +1310,6 @@
       dom.noteBreakdown.appendChild(chip);
     });
 
-    // Re-render graded staff
     renderStaffSVG(dom.playStaffSvg, state.notes, {
       activeIdx: -1,
       grades,
@@ -1111,9 +1317,7 @@
     });
 
     dom.gradeReport.classList.remove('hidden');
-    if (stars >= 4) {
-      audio.playCelebrationChime();
-    }
+    if (stars >= 4) audio.playCelebrationChime();
   }
 
   /* ========================================================================
@@ -1121,26 +1325,57 @@
      ======================================================================== */
 
   function bindEvents() {
-    dom.stepBtns.forEach((btn) => {
-      btn.addEventListener('click', () => switchStep(btn.dataset.step));
+    dom.stepBtns.forEach((btn) => btn.addEventListener('click', () => switchStep(btn.dataset.step)));
+    dom.sourceTabs.forEach((t) => t.addEventListener('click', () => switchSourceTab(t.dataset.src)));
+
+    // Builder
+    dom.beatPills.forEach((pill) => {
+      pill.addEventListener('click', () => {
+        state.builderBeats = parseFloat(pill.dataset.beats);
+        dom.beatPills.forEach((p) => p.classList.toggle('active', p === pill));
+      });
     });
 
-    // Step 1
+    dom.btnParseNotes.addEventListener('click', () => {
+      const parsed = parseNoteString(dom.builderTextNotes.value);
+      if (parsed.length === 0) {
+        dom.builderFeedback.textContent = 'Use note names like C4 D4 E4 G4(2)';
+        return;
+      }
+      state.notes.push(...parsed);
+      dom.builderTextNotes.value = '';
+      updateSongHeader();
+      renderDetectedNotesEditor();
+      dom.builderFeedback.textContent = `Added ${parsed.length} notes!`;
+    });
+
+    dom.btnSaveCustom.addEventListener('click', saveCurrentAsCustomSong);
+
+    dom.btnClearNotes.addEventListener('click', () => {
+      state.notes = [];
+      state.activeSongKey = '';
+      if (dom.builderTitle.value.trim()) state.songTitle = dom.builderTitle.value.trim();
+      updateSongHeader();
+      renderLibraryGrids();
+      renderDetectedNotesEditor();
+    });
+
+    dom.btnExportSongs.addEventListener('click', exportCustomSongs);
+    dom.fileImportSongs.addEventListener('change', (e) => {
+      if (e.target.files && e.target.files[0]) importCustomSongs(e.target.files[0]);
+      e.target.value = '';
+    });
+
+    // Photo Scan
     dom.btnOpenCamera.addEventListener('click', openCamera);
     dom.btnCloseCamera.addEventListener('click', closeCamera);
     dom.btnSnapPhoto.addEventListener('click', snapCameraPhoto);
     dom.fileSheetUpload.addEventListener('change', (e) => {
-      if (e.target.files && e.target.files[0]) {
-        handleUploadedImage(e.target.files[0]);
-      }
-    });
-
-    dom.sampleChips.forEach((chip) => {
-      chip.addEventListener('click', () => loadAndScanSample(chip.dataset.song));
+      if (e.target.files && e.target.files[0]) handleUploadedImage(e.target.files[0]);
     });
 
     dom.btnAddNote.addEventListener('click', () => {
-      state.notes.push({ name: 'C4', midi: 60, beats: 1 });
+      state.notes.push({ name: 'C4', midi: 60, beats: state.builderBeats || 1 });
       audio.playNote(60, 0.45);
       updateSongHeader();
       renderDetectedNotesEditor();
@@ -1179,19 +1414,13 @@
       drawWaterfall();
     });
 
-    dom.toggleMetronome.addEventListener('change', (e) => {
-      state.metronomeOn = e.target.checked;
-    });
-
+    dom.toggleMetronome.addEventListener('change', (e) => { state.metronomeOn = e.target.checked; });
     dom.btnGoPlay.addEventListener('click', () => switchStep('play'));
 
     // Step 3
     dom.btnStartRecord.addEventListener('click', () => {
-      if (state.isRecording || state.isCountingIn) {
-        stopRecordingSession(true);
-      } else {
-        startRecordingSession();
-      }
+      if (state.isRecording || state.isCountingIn) stopRecordingSession(true);
+      else startRecordingSession();
     });
 
     dom.btnTryAgain.addEventListener('click', () => {
@@ -1203,28 +1432,28 @@
 
     dom.btnPlaybackRecording.addEventListener('click', () => {
       if (!state.recordedAudioUrl) return;
-      if (state.playbackAudioEl) {
-        state.playbackAudioEl.pause();
-      }
+      if (state.playbackAudioEl) state.playbackAudioEl.pause();
       state.playbackAudioEl = new Audio(state.recordedAudioUrl);
       state.playbackAudioEl.play();
     });
 
-    // Computer Keyboard Support
     window.addEventListener('keydown', (e) => {
       if (e.repeat || e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
       const midi = KEYBOARD_MAP[e.key.toLowerCase()];
       if (midi !== undefined && (state.activeStep === 'learn' || state.activeStep === 'play')) {
-        triggerUserPianoNote(midi, state.activeStep);
+        triggerUserPianoNote(midi);
       }
     });
   }
 
   function init() {
+    loadCustomSongsFromStorage();
+    buildPianoKeyboard(dom.pianoBuilder, 'builder');
     buildPianoKeyboard(dom.pianoLearn, 'learn');
     buildPianoKeyboard(dom.pianoPlay, 'play');
     bindEvents();
-    loadAndScanSample('twinkle');
+    const initial = SAMPLE_SONGS.jingle_bells;
+    selectSong('jingle_bells', initial.title, initial.notes);
   }
 
   init();

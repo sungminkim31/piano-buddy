@@ -1118,7 +1118,9 @@
 
     if (micRes.ok) {
       dom.micDot.classList.add('listening');
-      if (recInst) recInst.innerHTML = '<strong>Microphone is listening!</strong> Play on your real piano (or tap the keys below) after the count-in.';
+      if (recInst) {
+        recInst.innerHTML = `<strong>Microphone is listening!</strong> (${micRes.debug || 'live'}) Play on your real piano after the count-in.`;
+      }
     } else {
       dom.micDot.classList.remove('listening');
       dom.heardNoteReadout.textContent = 'Keys Mode';

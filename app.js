@@ -961,10 +961,10 @@
     ctx.closePath();
   }
 
-  function startDemoPlayback() {
+  async function startDemoPlayback() {
     if (state.notes.length === 0) return;
     if (state.waitMode) toggleWaitMode(false);
-    audio.ensureContext();
+    await audio.unlock();
     state.isPlayingDemo = true;
     state.demoLastTs = performance.now();
     dom.labelPlayDemo.textContent = 'Pause';
@@ -1444,6 +1444,16 @@
       state.playbackAudioEl = new Audio(state.recordedAudioUrl);
       state.playbackAudioEl.play();
     });
+
+    const unlockOnce = () => {
+      audio.unlock();
+      window.removeEventListener('pointerdown', unlockOnce, true);
+      window.removeEventListener('touchstart', unlockOnce, true);
+      window.removeEventListener('click', unlockOnce, true);
+    };
+    window.addEventListener('pointerdown', unlockOnce, true);
+    window.addEventListener('touchstart', unlockOnce, true);
+    window.addEventListener('click', unlockOnce, true);
 
     window.addEventListener('keydown', (e) => {
       if (e.repeat || e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;

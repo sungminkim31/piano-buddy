@@ -51,75 +51,122 @@
 
     ensureContext() {
       if (!this.ctx) {
+        try {
+          if (navigator.audioSession && navigator.audioSession.type !== 'playback') {
+            navigator.audioSession.type = 'playback';
+          }
+        } catch (_) {
+          // ignore if unsupported
+        }
         const AudioCtx = global.AudioContext || global.webkitAudioContext;
         this.ctx = new AudioCtx();
+        this.compressor = this.ctx.createDynamicsCompressor();
+        this.compressor.threshold.value = -12;
+        this.compressor.knee.value = 18;
+        this.compressor.ratio.value = 4;
         this.masterGain = this.ctx.createGain();
-        this.masterGain.gain.value = 0.72;
-        this.masterGain.connect(this.ctx.destination);
-      }
-      if (this.ctx.state === 'suspended') {
-        this.ctx.resume();
+        this.masterGain.gain.value = 0.95;
+        this.masterGain.connect(this.compressor);
+        this.compressor.connect(this.ctx.destination);
       }
       return this.ctx;
     }
 
     /**
+     * Unlock Web Audio reliably inside a user gesture (required on Safari / iOS / Chrome)
+     */
+    async unlock() {
+      const ctx = this.ensureContext();
+      try {
+        // Play a 1-sample silent buffer synchronously to unlock iOS WebKit
+        const silentBuf = ctx.createBuffer(1, 1, ctx.sampleRate || 44100);
+        const src = ctx.createBufferSource();
+        src.buffer = silentBuf;
+        src.connect(ctx.destination);
+        src.start(0);
+      } catch (_) {
+        // ignore
+      }
+      if (ctx.state === 'suspended') {
+        try {
+          await ctx.resume();
+        } catch (_) {
+          // ignore
+        }
+      }
+      return ctx;
+    }
+
+    /**
      * Warm felt/acoustic-inspired piano tone using layered harmonics + lowpass filter
      */
-    playNote(midi, durationSec = 0.65, velocity = 0.8) {
+    playNote(midi, durationSec = 0.65, velocity = 0.85) {
       const ctx = this.ensureContext();
-      const now = ctx.currentTime;
+      if (ctx.state === 'suspended') {
+        ctx.resume().then(() => this._scheduleNote(ctx, midi, durationSec, velocity)).catch(() => {});
+        return;
+      }
+      this._scheduleNote(ctx, midi, durationSec, velocity);
+    }
+
+    _scheduleNote(ctx, midi, durationSec, velocity) {
+      const t0 = ctx.currentTime + 0.006;
       const freq = midiToFreq(midi);
+      const safeDur = Math.max(0.18, durationSec || 0.5);
+      const attackEnd = t0 + 0.014;
+      const decayMid = attackEnd + Math.max(0.06, Math.min(0.24, safeDur * 0.45));
+      const releaseEnd = decayMid + Math.max(0.18, safeDur * 0.85);
 
       const noteGain = ctx.createGain();
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(Math.min(freq * 6, 4800), now);
-      filter.frequency.exponentialRampToValueAtTime(Math.max(freq * 1.8, 600), now + durationSec + 0.3);
+      filter.frequency.setValueAtTime(Math.min(freq * 7, 5600), t0);
+      filter.frequency.exponentialRampToValueAtTime(Math.max(freq * 2.2, 850), releaseEnd);
 
-      // Gentle hammer attack and warm natural decay
-      const peak = 0.28 * velocity;
-      noteGain.gain.setValueAtTime(0.0001, now);
-      noteGain.gain.linearRampToValueAtTime(peak, now + 0.012);
-      noteGain.gain.exponentialRampToValueAtTime(peak * 0.42, now + Math.min(0.22, durationSec * 0.5));
-      noteGain.gain.exponentialRampToValueAtTime(0.0001, now + durationSec + 0.35);
+      const peak = 0.48 * velocity;
+      noteGain.gain.setValueAtTime(0.0001, t0);
+      noteGain.gain.linearRampToValueAtTime(peak, attackEnd);
+      noteGain.gain.exponentialRampToValueAtTime(peak * 0.48, decayMid);
+      noteGain.gain.exponentialRampToValueAtTime(0.0001, releaseEnd);
 
       filter.connect(noteGain);
       noteGain.connect(this.masterGain);
 
-      // Fundamental + 2nd & 3rd harmonics for warm piano timber
       const partials = [
-        { type: 'triangle', mult: 1, gain: 0.78 },
-        { type: 'sine', mult: 2, gain: 0.24 },
-        { type: 'sine', mult: 3, gain: 0.09 },
+        { type: 'triangle', mult: 1, gain: 0.82 },
+        { type: 'sine', mult: 2, gain: 0.28 },
+        { type: 'sine', mult: 3, gain: 0.11 },
       ];
 
       partials.forEach((p) => {
         const osc = ctx.createOscillator();
         const pGain = ctx.createGain();
         osc.type = p.type;
-        osc.frequency.setValueAtTime(freq * p.mult, now);
+        osc.frequency.setValueAtTime(freq * p.mult, t0);
         pGain.gain.value = p.gain;
         osc.connect(pGain);
         pGain.connect(filter);
-        osc.start(now);
-        osc.stop(now + durationSec + 0.4);
+        osc.start(t0);
+        osc.stop(releaseEnd + 0.05);
       });
     }
 
     playMetronomeClick(accent = false) {
       const ctx = this.ensureContext();
-      const now = ctx.currentTime;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      const now = ctx.currentTime + 0.005;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'sine';
       osc.frequency.setValueAtTime(accent ? 1180 : 820, now);
-      gain.gain.setValueAtTime(accent ? 0.22 : 0.12, now);
+      gain.gain.setValueAtTime(accent ? 0.28 : 0.16, now);
       gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.055);
       osc.connect(gain);
       gain.connect(this.masterGain);
       osc.start(now);
-      osc.stop(now + 0.06);
+      osc.stop(now + 0.065);
     }
 
     playCelebrationChime() {
